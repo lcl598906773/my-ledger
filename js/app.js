@@ -661,7 +661,7 @@
       .join('');
 
     return `
-      <section class="card">
+      <section class="card budget-years-card">
         <div class="card-header">
           <div>
             <h2 class="card-title">最近 3 个自然年预算视图（${allowedYears[0]} - ${allowedYears[2]}）</h2>
@@ -678,8 +678,8 @@
         <div class="month-grid">${monthGrid}</div>
       </section>
 
-      <div class="grid-2">
-        <section class="card">
+      <div class="grid-2 budget-summary-row">
+        <section class="card budget-month-card">
           <div class="card-header">
             <div>
               <h2 class="card-title">${curMonthLabel} · 月总预算与结转</h2>
@@ -726,7 +726,7 @@
           </div>
         </section>
 
-        <section class="card">
+        <section class="card budget-daily-card">
           <div class="card-header">
             <h2 class="card-title">${curMonthLabel} · 动态日预算</h2>
             <span class="badge badge-primary">${cur.dailyMode === 'current' ? '实时动态' : cur.dailyMode === 'past' ? '历史周期' : '未来周期'}</span>
@@ -737,7 +737,7 @@
 
       ${renderBudgetCalendarSection(cur)}
 
-      <section class="card">
+      <section class="card budget-cats-card">
         <div class="card-header">
           <div>
             <h2 class="card-title">${curMonthLabel} · 分类预算（按一级分类汇总二级支出）</h2>
@@ -749,7 +749,7 @@
         ${unbudgetedHtml}
       </section>
 
-      <section class="card">
+      <section class="card budget-year-table-card">
         <div class="card-header">
           <h2 class="card-title">${state.selectedYear}年 12 个月预算一览</h2>
           <span class="subtitle">点击月份可切换上方详情（带 * 为当月单独自定义起止日期）</span>

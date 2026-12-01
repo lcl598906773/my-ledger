@@ -1393,6 +1393,17 @@ table.data-table tr.row-active {
   .cal-stat-val {
     font-size: 13px;
   }
+
+  .budget-summary-row {
+    display: contents;
+  }
+
+  .budget-daily-card { order: 1; }
+  .calendar-card { order: 2; }
+  .budget-month-card { order: 3; }
+  .budget-cats-card { order: 4; }
+  .budget-years-card { order: 5; }
+  .budget-year-table-card { order: 6; }
 }
 
 @media (max-width: 520px) {
