@@ -18,7 +18,7 @@
       token: '',
       gistId: '',
       filename: DEFAULT_FILENAME,
-      autoSync: false,
+      autoSync: true,
       lastSyncAt: '',
       lastSyncStatus: ''
     };
@@ -113,7 +113,7 @@
     }
   }
 
-  async function pushToGist(config, data, core, fetchFn) {
+  async function pushToGist(config, data, core, fetchFn, options) {
     const cfg = normalizeSyncConfig(config);
     if (!cfg.token) {
       return { ok: false, error: '请先填写 GitHub Personal Access Token（需勾选 gist 权限）' };
@@ -145,14 +145,25 @@
           public: false,
           files: { [filename]: { content } }
         };
+    const bodyStr = JSON.stringify(body);
+    const fetchOpts = {
+      method,
+      headers: buildHeaders(cfg.token),
+      body: bodyStr
+    };
+    const opts = options || {};
+    if (opts.keepalive) {
+      const byteLen = typeof TextEncoder !== 'undefined'
+        ? new TextEncoder().encode(bodyStr).length
+        : bodyStr.length;
+      if (byteLen < 55000) {
+        fetchOpts.keepalive = true;
+      }
+    }
 
     let res;
     try {
-      res = await f(url, {
-        method,
-        headers: buildHeaders(cfg.token),
-        body: JSON.stringify(body)
-      });
+      res = await f(url, fetchOpts);
     } catch (err) {
       return { ok: false, error: `网络连接失败：${err && err.message ? err.message : '请检查网络'}` };
     }
@@ -191,6 +202,7 @@
     try {
       res = await f(`${GITHUB_API_BASE}/gists/${encodeURIComponent(cfg.gistId)}`, {
         method: 'GET',
+        cache: 'no-store',
         headers: buildHeaders(cfg.token)
       });
     } catch (err) {
@@ -217,7 +229,7 @@
     let content = fileEntry.content;
     if ((fileEntry.truncated || typeof content !== 'string') && fileEntry.raw_url) {
       try {
-        const rawRes = await f(fileEntry.raw_url, { method: 'GET' });
+        const rawRes = await f(fileEntry.raw_url, { method: 'GET', cache: 'no-store' });
         if (!rawRes.ok) {
           return { ok: false, error: `拉取完整 Gist 文件失败（HTTP ${rawRes.status}）` };
         }

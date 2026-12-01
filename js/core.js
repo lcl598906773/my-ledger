@@ -380,7 +380,7 @@
 
     return {
       schemaVersion: SCHEMA_VERSION,
-      updatedAt: new Date().toISOString(),
+      updatedAt: '',
       settings: {
         budgetStartDay: 1
       },

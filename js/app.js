@@ -19,6 +19,7 @@
     syncConfig: sync ? sync.loadSyncConfig() : { token: '', gistId: '', filename: 'kapi-lite-ledger.json', autoSync: false, lastSyncAt: '', lastSyncStatus: '' },
     syncState: 'idle',
     syncTimer: null,
+    lastAutoCheckAt: 0,
     deferredInstallPrompt: null,
     activeTab: 'budgets',
     selectedYear: Number(core.getTodayStr().slice(0, 4)),
@@ -79,8 +80,14 @@
   function updateSyncStatusUi() {
     const labelEl = document.getElementById('syncStatusLabel');
     const dotEl = document.getElementById('syncDot');
+    const quickSyncBtn = document.getElementById('btnQuickSync');
     const cfg = state.syncConfig || {};
     const hasToken = Boolean(cfg.token);
+
+    if (quickSyncBtn) {
+      quickSyncBtn.hidden = !hasToken;
+      quickSyncBtn.disabled = state.syncState === 'syncing';
+    }
 
     if (dotEl) {
       dotEl.className = 'sync-dot';
@@ -99,6 +106,73 @@
         labelEl.textContent = hhmm ? `已连接云同步 · 最近 ${hhmm}` : '已连接 GitHub 云同步';
       } else {
         labelEl.textContent = '仅本地存储';
+      }
+    }
+  }
+
+  async function runSmartSyncSilent(trigger) {
+    if (!sync || !state.syncConfig || !state.syncConfig.token || state.syncState === 'syncing') {
+      return;
+    }
+    if (!state.syncConfig.gistId && trigger !== 'manual') {
+      return;
+    }
+
+    state.lastAutoCheckAt = Date.now();
+    state.syncState = 'syncing';
+    updateSyncStatusUi();
+
+    try {
+      const res = await sync.smartSync(state.syncConfig, state.data, core);
+      if (!res.ok) {
+        state.syncState = 'error';
+        state.syncConfig = sync.saveSyncConfig({
+          ...state.syncConfig,
+          lastSyncStatus: res.error || 'error'
+        });
+        updateSyncStatusUi();
+        if (trigger === 'manual') {
+          showToast(res.error || '云同步失败', 'error');
+        }
+        return;
+      }
+
+      state.syncConfig = sync.saveSyncConfig({
+        ...state.syncConfig,
+        gistId: res.gistId || state.syncConfig.gistId,
+        lastSyncAt: new Date().toISOString(),
+        lastSyncStatus: 'ok'
+      });
+      state.syncState = 'idle';
+
+      if (res.action === 'pulled') {
+        state.data = res.data;
+        const runRes = core.runDueRecurringTasks(state.data, state.todayStr);
+        store.saveData(state.data, { preserveUpdatedAt: runRes.count === 0 });
+        state.selectedMonth = core.findBudgetMonthForDate(state.data, state.todayStr);
+        state.selectedYear = Number(state.selectedMonth.slice(0, 4));
+        state.selectedCalendarDate = state.todayStr;
+        render();
+        showToast('已自动同步云端最新数据', 'success');
+      } else {
+        updateSyncStatusUi();
+        if (trigger === 'manual') {
+          if (res.action === 'pushed' || res.action === 'created') {
+            showToast('已将本地最新更改同步到云端', 'success');
+          } else {
+            showToast('本地与云端数据已一致', 'info');
+          }
+        }
+      }
+    } catch (err) {
+      state.syncState = 'error';
+      state.syncConfig = sync.saveSyncConfig({
+        ...state.syncConfig,
+        lastSyncStatus: (err && err.message) || 'error'
+      });
+      updateSyncStatusUi();
+      if (trigger === 'manual') {
+        showToast('云同步失败，请检查网络连接', 'error');
       }
     }
   }
@@ -131,7 +205,7 @@
         state.syncState = 'error';
       }
       updateSyncStatusUi();
-    }, 2000);
+    }, 600);
   }
 
   function persistAndRender() {
@@ -1443,9 +1517,10 @@
         <div class="form-row">
           <label class="switch-label">
             <input type="checkbox" id="syncAuto" ${cfg.autoSync ? 'checked' : ''} />
-            <span>每次记账/修改预算后自动后台同步（2 秒防抖）</span>
+            <span>每次记账/修改预算后自动后台推送（约 0.6 秒）</span>
           </label>
         </div>
+        <div class="subtitle">提示：每次打开或切回页面会自动拉取云端最新数据；请确保手机端和电脑端使用<strong>同一个 Gist ID</strong>（可通过下方「复制配置 / 粘贴配置」保持一致）。</div>
         <div class="subtitle">最近同步：${esc(lastTime)}${cfg.lastSyncStatus && cfg.lastSyncStatus !== 'ok' ? ` · 上次错误：${esc(cfg.lastSyncStatus)}` : ''}</div>
 
         <div class="header-actions">
@@ -1906,6 +1981,11 @@
       btnCloudSync.addEventListener('click', openCloudSyncModal);
     }
 
+    const btnQuickSync = document.getElementById('btnQuickSync');
+    if (btnQuickSync) {
+      btnQuickSync.addEventListener('click', () => runSmartSyncSilent('manual'));
+    }
+
     const btnInstallPwa = document.getElementById('btnInstallPwa');
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault();
@@ -1985,6 +2065,30 @@
     });
 
     render();
+    runSmartSyncSilent('init');
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        if (Date.now() - state.lastAutoCheckAt > 15000) {
+          runSmartSyncSilent('focus');
+        }
+      } else if (document.visibilityState === 'hidden') {
+        if (state.syncTimer && sync && state.syncConfig && state.syncConfig.autoSync && state.syncConfig.token) {
+          clearTimeout(state.syncTimer);
+          state.syncTimer = null;
+          sync.pushToGist(state.syncConfig, state.data, core, undefined, { keepalive: true }).then((res) => {
+            if (res && res.ok) {
+              state.syncConfig = sync.saveSyncConfig({
+                ...state.syncConfig,
+                gistId: res.gistId || state.syncConfig.gistId,
+                lastSyncAt: new Date().toISOString(),
+                lastSyncStatus: 'ok'
+              });
+            }
+          });
+        }
+      }
+    });
   }
 
   document.addEventListener('DOMContentLoaded', init);
