@@ -126,6 +126,9 @@
     const updatedAt = (data && typeof data.updatedAt === 'string' && data.updatedAt)
       ? data.updatedAt
       : new Date().toISOString();
+    if (data && typeof data === 'object' && !data.updatedAt) {
+      data.updatedAt = updatedAt;
+    }
     const payloadData = { ...(data || {}), updatedAt };
     const content = core.exportDataJson(payloadData);
     const filename = cfg.filename || DEFAULT_FILENAME;
@@ -257,6 +260,61 @@
     };
   }
 
+  async function listLedgerGists(config, fetchFn) {
+    const cfg = normalizeSyncConfig(config);
+    if (!cfg.token) {
+      return { ok: false, error: '请先填写 GitHub Personal Access Token' };
+    }
+    const f = resolveFetch(fetchFn);
+    if (!f) {
+      return { ok: false, error: '当前环境不支持网络请求（fetch 不可用）' };
+    }
+
+    let res;
+    try {
+      res = await f(`${GITHUB_API_BASE}/gists?per_page=100`, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: buildHeaders(cfg.token)
+      });
+    } catch (err) {
+      return { ok: false, error: `网络连接失败：${err && err.message ? err.message : '请检查网络'}` };
+    }
+
+    const list = await safeParseJson(res);
+    if (!res.ok) {
+      const msg = list && list.message ? list.message : '';
+      return { ok: false, error: mapHttpError(res.status, msg), status: res.status };
+    }
+
+    const arr = Array.isArray(list) ? list : [];
+    const targetName = cfg.filename || DEFAULT_FILENAME;
+    const matched = [];
+
+    for (const g of arr) {
+      if (!g || !g.id) continue;
+      const files = g.files || {};
+      const fileKeys = Object.keys(files);
+      const hasTarget = fileKeys.includes(targetName) || fileKeys.includes(DEFAULT_FILENAME);
+      const hasDesc = typeof g.description === 'string' && g.description.startsWith('轻记');
+      if (hasTarget || hasDesc) {
+        const fname = files[targetName]
+          ? targetName
+          : (files[DEFAULT_FILENAME] ? DEFAULT_FILENAME : (fileKeys[0] || targetName));
+        matched.push({
+          id: g.id,
+          updatedAt: g.updated_at || '',
+          description: g.description || '',
+          filename: fname,
+          isPublic: Boolean(g.public)
+        });
+      }
+    }
+
+    matched.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+    return { ok: true, gists: matched };
+  }
+
   async function smartSync(config, localData, core, fetchFn) {
     const cfg = normalizeSyncConfig(config);
     if (!cfg.token) {
@@ -264,15 +322,21 @@
     }
 
     if (!cfg.gistId) {
-      const createRes = await pushToGist(cfg, localData, core, fetchFn);
-      if (!createRes.ok) return createRes;
-      return {
-        ok: true,
-        action: 'created',
-        gistId: createRes.gistId,
-        data: localData,
-        updatedAt: createRes.updatedAt
-      };
+      const listRes = await listLedgerGists(cfg, fetchFn);
+      if (!listRes.ok) return listRes;
+      if (listRes.gists.length > 0) {
+        cfg.gistId = listRes.gists[0].id;
+      } else {
+        const createRes = await pushToGist(cfg, localData, core, fetchFn);
+        if (!createRes.ok) return createRes;
+        return {
+          ok: true,
+          action: 'created',
+          gistId: createRes.gistId,
+          data: localData,
+          updatedAt: createRes.updatedAt
+        };
+      }
     }
 
     const pullRes = await pullFromGist(cfg, core, fetchFn);
@@ -319,6 +383,7 @@
     loadSyncConfig,
     saveSyncConfig,
     clearSyncConfig,
+    listLedgerGists,
     pushToGist,
     pullFromGist,
     smartSync

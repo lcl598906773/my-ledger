@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'ledger-web-v2';
+const CACHE_NAME = 'ledger-web-v7';
 const APP_SHELL_ASSETS = [
   './',
   './index.html',

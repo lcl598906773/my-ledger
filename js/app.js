@@ -56,6 +56,13 @@
     return `¥0.00`;
   }
 
+  function fmtCompactCalMoney(n) {
+    const abs = Math.abs(core.round2(n));
+    if (abs >= 10000) return `${(abs / 10000).toFixed(1).replace(/\.0$/, '')}w`;
+    if (abs >= 1000) return `${(abs / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+    return String(Math.round(abs));
+  }
+
   function showToast(message, type) {
     const container = document.getElementById('toastContainer');
     if (!container) return;
@@ -103,7 +110,8 @@
         labelEl.textContent = '云同步异常（数据已安全存本地）';
       } else if (hasToken) {
         const hhmm = fmtSyncTime(cfg.lastSyncAt);
-        labelEl.textContent = hhmm ? `已连接云同步 · 最近 ${hhmm}` : '已连接 GitHub 云同步';
+        const shortId = cfg.gistId ? `#${cfg.gistId.slice(0, 6)}` : '未绑定';
+        labelEl.textContent = hhmm ? `已连接云同步 (${shortId}) · 最近 ${hhmm}` : `已连接云同步 (${shortId})`;
       } else {
         labelEl.textContent = '仅本地存储';
       }
@@ -352,18 +360,34 @@
         d.date === state.selectedCalendarDate ? 'cal-selected' : ''
       ].filter(Boolean).join(' ');
 
-      const dayLabel = d.isFirstOfMonth ? `${d.monthNum}月1日` : `${d.dayOfMonth}`;
-      const quotaLine = cal.hasTotalBudget ? `额 ¥${Math.round(d.quota)}` : '未设预算';
-      let spentLine = '';
+      const dayLabel = d.isFirstOfMonth ? `${d.monthNum}/1` : `${d.dayOfMonth}`;
+      const desktopQuota = cal.hasTotalBudget
+        ? `${d.isFuture ? '预' : '额'} ¥${Math.round(d.quota)}`
+        : '未设预算';
+      const mobileQuota = cal.hasTotalBudget
+        ? `¥${fmtCompactCalMoney(d.quota)}`
+        : '—';
+
+      let desktopSpent = '';
+      let mobileSpent = '';
       let spentCls = '';
       if (d.spent > 0) {
-        spentLine = `花 ¥${fmtMoney(d.spent)}`;
+        desktopSpent = `花 ¥${fmtMoney(d.spent)}`;
+        mobileSpent = `-${fmtCompactCalMoney(d.spent)}`;
         spentCls = cal.hasTotalBudget && d.remaining < 0 ? 'over' : 'ok';
-      } else if (d.isFuture && cal.hasTotalBudget) {
-        spentLine = '预计可用';
+      } else if (d.isFuture) {
+        desktopSpent = '';
+        mobileSpent = '';
+        spentCls = 'muted';
       } else {
-        spentLine = '花 ¥0';
+        desktopSpent = '花 ¥0';
+        mobileSpent = '·';
+        spentCls = 'muted';
       }
+
+      const spentHtml = (desktopSpent || mobileSpent)
+        ? `<span class="cal-line cal-spent ${spentCls}"><span class="cal-val-desktop">${esc(desktopSpent)}</span><span class="cal-val-mobile">${esc(mobileSpent)}</span></span>`
+        : '';
 
       cells.push(`
         <button type="button" class="${cls}" data-action="select-cal-day" data-date="${esc(d.date)}">
@@ -372,8 +396,8 @@
             ${d.isToday ? '<span class="cal-today-tag">今</span>' : ''}
           </div>
           <div class="cal-metrics">
-            <span class="cal-line cal-quota">${esc(quotaLine)}</span>
-            <span class="cal-line cal-spent ${spentCls}">${esc(spentLine)}</span>
+            <span class="cal-line cal-quota"><span class="cal-val-desktop">${esc(desktopQuota)}</span><span class="cal-val-mobile">${esc(mobileQuota)}</span></span>
+            ${spentHtml}
           </div>
         </button>
       `);
@@ -415,17 +439,26 @@
       detailHtml = `
         <div class="cal-day-detail">
           <div class="cal-detail-head">
-            <div>
+            <div class="cal-detail-title">
               <strong>${esc(selectedDay.date)}（${wdName}）</strong>
               ${selectedDay.isToday ? '<span class="badge badge-primary">今天</span>' : ''}
               ${statusText}
-              <span class="subtitle" style="margin-left:8px;">
-                ${selectedDay.isFuture ? '预计动态额度' : '当日动态额度'}：<strong>¥${fmtMoney(selectedDay.quota)}</strong>
-                · 当日支出：<strong>¥${fmtMoney(selectedDay.spent)}</strong>
-                · ${remLabel}：<strong class="${remCls}">${selectedDay.remaining < 0 ? '-' : ''}¥${fmtMoney(Math.abs(selectedDay.remaining))}</strong>
-              </span>
             </div>
             <button type="button" class="btn btn-sm btn-primary" data-action="quick-add-cal-day" data-date="${esc(selectedDay.date)}">+ 记这一天</button>
+          </div>
+          <div class="cal-detail-stats">
+            <div class="cal-stat-box">
+              <div class="cal-stat-label">${selectedDay.isFuture ? '预计动态额度' : '当日动态额度'}</div>
+              <div class="cal-stat-val text-primary">¥${fmtMoney(selectedDay.quota)}</div>
+            </div>
+            <div class="cal-stat-box">
+              <div class="cal-stat-label">当日支出</div>
+              <div class="cal-stat-val">¥${fmtMoney(selectedDay.spent)}</div>
+            </div>
+            <div class="cal-stat-box">
+              <div class="cal-stat-label">${remLabel}</div>
+              <div class="cal-stat-val ${remCls}">${selectedDay.remaining < 0 ? '-' : ''}¥${fmtMoney(Math.abs(selectedDay.remaining))}</div>
+            </div>
           </div>
           ${txListHtml}
         </div>
@@ -437,7 +470,7 @@
       : '';
 
     return `
-      <section class="card">
+      <section class="card calendar-card">
         <div class="card-header">
           <div>
             <h2 class="card-title">日历动态预算（${esc(cal.startDate)} ~ ${esc(cal.endDate)}）</h2>
@@ -1527,7 +1560,10 @@
           <button type="button" class="btn btn-primary" id="btnSmartSync">智能同步（按时间双向）</button>
           <button type="button" class="btn btn-outline" id="btnPushGist">上传覆盖云端</button>
           <button type="button" class="btn btn-outline" id="btnPullGist">从云端拉取</button>
+          <button type="button" class="btn btn-outline" id="btnFindGists">🔍 查找我的云端账本</button>
         </div>
+
+        <div id="gistListWrap"></div>
 
         <div class="header-actions" style="border-top:1px dashed var(--border); padding-top:10px;">
           <button type="button" class="btn btn-sm btn-outline" id="btnCopySyncCfg">复制配置到其他设备</button>
@@ -1697,10 +1733,16 @@
             const extra = runRes.count > 0 ? `，并补记 ${runRes.count} 笔到期定时账单` : '';
             showToast(`已从云端拉取最新账本数据${extra}`, 'success');
           } else if (res.action === 'created') {
+            if (state.data && state.data.updatedAt) {
+              store.saveData(state.data, { preserveUpdatedAt: true });
+            }
             showToast(`已创建私有 Gist 并上传数据（Gist ID: ${nextCfg.gistId}）`, 'success');
           } else if (res.action === 'noop') {
             showToast('本地与云端数据已是最新，无需同步', 'info');
           } else {
+            if (state.data && state.data.updatedAt) {
+              store.saveData(state.data, { preserveUpdatedAt: true });
+            }
             showToast('已成功上传到 GitHub 私有 Gist', 'success');
           }
 
@@ -1710,6 +1752,56 @@
           setButtonsDisabled(false);
         }
       };
+
+      const gistListWrap = body.querySelector('#gistListWrap');
+      body.querySelector('#btnFindGists').addEventListener('click', async () => {
+        errBox.style.display = 'none';
+        const draft = readDraft();
+        setButtonsDisabled(true);
+        try {
+          const res = await sync.listLedgerGists(draft);
+          if (!res.ok) {
+            showErr(res.error);
+            return;
+          }
+          if (res.gists.length === 0) {
+            gistListWrap.innerHTML = '<div class="subtitle">当前 GitHub 账号下未找到轻记账 Gist，点击「智能同步」会自动创建第一份。</div>';
+            return;
+          }
+          gistListWrap.innerHTML = `
+            <div class="cal-detail-txs">
+              ${res.gists
+                .map((g) => {
+                  const t = g.updatedAt ? new Date(g.updatedAt).toLocaleString('zh-CN') : '';
+                  const isCurrent = g.id === gistIdInput.value.trim();
+                  return `
+                    <div class="cal-detail-tx-row">
+                      <div>
+                        <strong>#${esc(g.id.slice(0, 8))}</strong>
+                        <span class="badge">${g.isPublic ? '公开' : '私有'}</span>
+                        ${isCurrent ? '<span class="badge badge-success">当前使用</span>' : ''}
+                        <div class="subtitle">ID: ${esc(g.id)} · 更新：${esc(t)}</div>
+                      </div>
+                      <button type="button" class="btn btn-sm btn-primary" data-pick-gist="${esc(g.id)}">选择并拉取</button>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          `;
+        } finally {
+          setButtonsDisabled(false);
+        }
+      });
+
+      gistListWrap.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-pick-gist]');
+        if (!btn) return;
+        gistIdInput.value = btn.dataset.pickGist;
+        if (window.confirm(`确定绑定到 Gist (#${btn.dataset.pickGist.slice(0, 8)}) 并从云端拉取覆盖本地吗？`)) {
+          runAction('pull');
+        }
+      });
 
       body.querySelector('#btnSmartSync').addEventListener('click', () => runAction('smart'));
       body.querySelector('#btnPushGist').addEventListener('click', () => runAction('push'));
@@ -1733,6 +1825,7 @@
     });
 
     const main = document.getElementById('mainContent');
+    main.onclick = null;
     if (state.activeTab === 'budgets') {
       main.innerHTML = renderBudgetsTab();
       wireBudgetTabEvents(main);
@@ -1780,7 +1873,7 @@
       });
     }
 
-    main.addEventListener('click', (e) => {
+    main.onclick = (e) => {
       const btn = e.target.closest('[data-action]');
       if (!btn) return;
       const action = btn.dataset.action;
@@ -1813,7 +1906,7 @@
           persistAndRender();
         }
       }
-    });
+    };
   }
 
   function wireTransactionsTabEvents(main) {
@@ -1850,7 +1943,7 @@
       }
     });
 
-    main.addEventListener('click', (e) => {
+    main.onclick = (e) => {
       const btn = e.target.closest('[data-action]');
       if (!btn) return;
       const action = btn.dataset.action;
@@ -1866,11 +1959,11 @@
           persistAndRender();
         }
       }
-    });
+    };
   }
 
   function wireRecurringTabEvents(main) {
-    main.addEventListener('click', (e) => {
+    main.onclick = (e) => {
       const btn = e.target.closest('[data-action]');
       if (!btn) return;
       const action = btn.dataset.action;
@@ -1911,11 +2004,11 @@
           persistAndRender();
         }
       }
-    });
+    };
   }
 
   function wireCategoriesTabEvents(main) {
-    main.addEventListener('click', (e) => {
+    main.onclick = (e) => {
       const btn = e.target.closest('[data-action]');
       if (!btn) return;
       const action = btn.dataset.action;
@@ -1947,7 +2040,7 @@
           persistAndRender();
         }
       }
-    });
+    };
   }
 
   // ==================== Bootstrap ====================
@@ -2050,18 +2143,6 @@
         showToast(`JSON 备份导入成功${extra}`, 'success');
       };
       reader.readAsText(file, 'utf-8');
-    });
-
-    document.getElementById('btnResetData').addEventListener('click', () => {
-      if (window.confirm('确定要恢复为默认示例数据吗？当前本地记录将被覆盖（建议先导出 JSON 备份）。')) {
-        const resetRes = store.resetData(state.todayStr);
-        state.data = resetRes.data;
-        state.selectedMonth = core.findBudgetMonthForDate(state.data, state.todayStr);
-        state.selectedYear = Number(state.selectedMonth.slice(0, 4));
-        state.selectedCalendarDate = state.todayStr;
-        showToast('已恢复默认示例数据', 'info');
-        render();
-      }
     });
 
     render();
