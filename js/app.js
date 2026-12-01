@@ -2043,6 +2043,142 @@
     };
   }
 
+  function initPullToRefresh() {
+    const indicator = document.getElementById('ptrIndicator');
+    const iconEl = document.getElementById('ptrIcon');
+    const textEl = document.getElementById('ptrText');
+    if (!indicator || !iconEl || !textEl) return;
+
+    const THRESHOLD = 56;
+    const MAX_PULL = 84;
+    let startX = 0;
+    let startY = 0;
+    let tracking = false;
+    let pulling = false;
+    let pullDist = 0;
+    let refreshing = false;
+
+    const resetIndicator = () => {
+      indicator.classList.remove('pulling', 'ready', 'refreshing');
+      indicator.style.height = '0px';
+      iconEl.textContent = '↓';
+      textEl.textContent = '下拉刷新';
+      pullDist = 0;
+    };
+
+    document.addEventListener('touchstart', (e) => {
+      if (refreshing) return;
+      if (!e.touches || e.touches.length !== 1) return;
+      if ((window.scrollY || document.documentElement.scrollTop || 0) > 0) return;
+
+      const backdrop = document.getElementById('modalBackdrop');
+      if (backdrop && !backdrop.classList.contains('hidden')) return;
+
+      if (e.target && e.target.closest('input, select, textarea, .table-wrap')) return;
+
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      tracking = true;
+      pulling = false;
+      pullDist = 0;
+    }, { passive: true });
+
+    document.addEventListener('touchmove', (e) => {
+      if (!tracking || refreshing) return;
+      if (!e.touches || e.touches.length !== 1) {
+        tracking = false;
+        resetIndicator();
+        return;
+      }
+
+      const curY = e.touches[0].clientY;
+      const curX = e.touches[0].clientX;
+      const dy = curY - startY;
+      const dx = curX - startX;
+
+      if (!pulling) {
+        if ((window.scrollY || document.documentElement.scrollTop || 0) > 0 || dy < -4) {
+          tracking = false;
+          return;
+        }
+        if (dy > 8 && dy > Math.abs(dx) * 1.5) {
+          pulling = true;
+          indicator.classList.add('pulling');
+        } else {
+          return;
+        }
+      }
+
+      if (dy <= 0) {
+        pullDist = 0;
+        indicator.style.height = '0px';
+        indicator.classList.remove('ready');
+        textEl.textContent = '下拉刷新';
+        return;
+      }
+
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+      pullDist = Math.min(MAX_PULL, Math.round(dy * 0.45));
+      indicator.style.height = `${pullDist}px`;
+      if (pullDist >= THRESHOLD) {
+        indicator.classList.add('ready');
+        textEl.textContent = '释放立即刷新同步';
+      } else {
+        indicator.classList.remove('ready');
+        textEl.textContent = '下拉刷新';
+      }
+    }, { passive: false });
+
+    const finishTouch = async () => {
+      if (!tracking) return;
+      tracking = false;
+      if (!pulling) return;
+      pulling = false;
+      indicator.classList.remove('pulling');
+
+      if (pullDist < THRESHOLD) {
+        resetIndicator();
+        return;
+      }
+
+      refreshing = true;
+      indicator.classList.remove('ready');
+      indicator.classList.add('refreshing');
+      indicator.style.height = '46px';
+      iconEl.textContent = '↻';
+      textEl.textContent = '正在刷新同步...';
+
+      try {
+        state.todayStr = core.getTodayStr();
+        const runRes = core.runDueRecurringTasks(state.data, state.todayStr);
+        if (runRes.count > 0) {
+          store.saveData(state.data);
+        }
+
+        if (sync && state.syncConfig && state.syncConfig.token) {
+          await runSmartSyncSilent('manual');
+        } else {
+          render();
+          showToast('已刷新最新数据', 'info');
+        }
+
+        if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistration) {
+          navigator.serviceWorker.getRegistration().then((reg) => {
+            if (reg) reg.update().catch(() => {});
+          }).catch(() => {});
+        }
+      } finally {
+        refreshing = false;
+        resetIndicator();
+      }
+    };
+
+    document.addEventListener('touchend', finishTouch, { passive: true });
+    document.addEventListener('touchcancel', finishTouch, { passive: true });
+  }
+
   // ==================== Bootstrap ====================
 
   function init() {
@@ -2146,6 +2282,7 @@
     });
 
     render();
+    initPullToRefresh();
     runSmartSyncSilent('init');
 
     document.addEventListener('visibilitychange', () => {

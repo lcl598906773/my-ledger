@@ -1158,7 +1158,60 @@ table.data-table tr.row-active {
   padding-left: 18px;
 }
 
+.ptr-indicator {
+  display: none;
+}
+
+.ptr-icon {
+  display: inline-block;
+  transition: transform 0.18s ease;
+}
+
+@keyframes ptrSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 @media (max-width: 680px) {
+  html,
+  body {
+    overscroll-behavior-y: contain;
+  }
+
+  .ptr-indicator {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 0;
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background: var(--bg);
+    transition: height 0.22s ease, color 0.15s ease;
+  }
+
+  .ptr-indicator.pulling {
+    transition: none;
+  }
+
+  .ptr-indicator.ready {
+    color: var(--primary);
+  }
+
+  .ptr-indicator.ready .ptr-icon {
+    transform: rotate(180deg);
+  }
+
+  .ptr-indicator.refreshing {
+    color: var(--primary);
+  }
+
+  .ptr-indicator.refreshing .ptr-icon {
+    animation: ptrSpin 0.8s linear infinite;
+  }
+
   .app-shell {
     padding: 12px 10px calc(112px + env(safe-area-inset-bottom));
   }
