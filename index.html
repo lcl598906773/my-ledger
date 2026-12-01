@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#2563eb" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="轻记账" />
+  <title>轻记 · 多层级预算与周期记账</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="styles.css" />
+  <script defer src="js/core.js"></script>
+  <script defer src="js/store.js"></script>
+  <script defer src="js/sync.js"></script>
+  <script defer src="js/app.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="top-bar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">📒</div>
+        <div>
+          <h1>轻记 · 预算与周期记账</h1>
+          <p class="subtitle"><span id="syncStatusLabel">仅本地存储</span> · <span id="todayLabel"></span></p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="btn btn-primary desktop-only-add" id="btnQuickAddTx">+ 记一笔</button>
+        <button type="button" class="btn btn-outline" id="btnCloudSync"><span class="sync-dot" id="syncDot"></span>☁️ 云同步</button>
+        <button type="button" class="btn btn-outline" id="btnInstallPwa" hidden>📲 安装 App</button>
+        <button type="button" class="btn btn-outline" id="btnExportJson">导出 JSON</button>
+        <button type="button" class="btn btn-outline" id="btnImportJson">导入 JSON</button>
+        <input type="file" id="importFileInput" accept=".json,application/json" hidden />
+        <button type="button" class="btn btn-ghost" id="btnResetData" title="恢复为示例数据">重置示例</button>
+      </div>
+    </header>
+
+    <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+    <nav class="tab-nav" role="tablist" aria-label="主功能导航">
+      <button type="button" class="tab-btn active" data-tab="budgets" role="tab" aria-selected="true">
+        <span class="tab-icon" aria-hidden="true">📊</span>
+        <span class="tab-text">预算</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="transactions" role="tab" aria-selected="false">
+        <span class="tab-icon" aria-hidden="true">🧾</span>
+        <span class="tab-text">账单</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="recurring" role="tab" aria-selected="false">
+        <span class="tab-icon" aria-hidden="true">⏰</span>
+        <span class="tab-text">定时</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="categories" role="tab" aria-selected="false">
+        <span class="tab-icon" aria-hidden="true">🗂️</span>
+        <span class="tab-text">分类</span>
+      </button>
+    </nav>
+
+    <main id="mainContent" class="main-content"></main>
+  </div>
+
+  <button type="button" class="mobile-fab" id="mobileFab" aria-label="记一笔">＋</button>
+
+  <div id="modalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card" id="modalCard">
+      <div class="modal-header">
+        <h2 id="modalTitle">标题</h2>
+        <button type="button" class="icon-btn" id="modalCloseBtn" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+</body>
+</html>
