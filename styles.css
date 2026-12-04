@@ -861,6 +861,26 @@ table.data-table tr.row-active {
 }
 
 /* Inline Period Control & Dynamic Budget Calendar */
+.card.budget-toolbar-card {
+  padding: 12px 16px;
+}
+
+.budget-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.budget-toolbar-left,
+.budget-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .period-control {
   display: inline-flex;
   align-items: center;
@@ -1398,12 +1418,11 @@ table.data-table tr.row-active {
     display: contents;
   }
 
+  .budget-toolbar-card { order: 0; }
   .budget-daily-card { order: 1; }
   .calendar-card { order: 2; }
   .budget-month-card { order: 3; }
-  .budget-cats-card { order: 4; }
-  .budget-years-card { order: 5; }
-  .budget-year-table-card { order: 6; }
+  .budget-year-table-card { order: 4; }
 }
 
 @media (max-width: 520px) {

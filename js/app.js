@@ -25,6 +25,7 @@
     selectedYear: Number(core.getTodayStr().slice(0, 4)),
     selectedMonth: core.getTodayStr().slice(0, 7),
     selectedCalendarDate: null,
+    showEmptyBudgetMonths: false,
     txFilter: {
       month: core.getTodayStr().slice(0, 7),
       type: 'all',
@@ -507,34 +508,19 @@
     const yearSummary = core.getYearBudgetSummary(state.data, state.selectedYear, state.todayStr);
     const cur = core.calculateMonthBudget(state.data, state.selectedMonth, state.todayStr);
     const curMonthLabel = `${state.selectedMonth.slice(0, 4)}年${Number(state.selectedMonth.slice(5, 7))}月`;
+    const currentPeriodMonth = core.findBudgetMonthForDate(state.data, state.todayStr);
+    const minMonthStr = `${allowedYears[0]}-01`;
+    const maxMonthStr = `${allowedYears[allowedYears.length - 1]}-12`;
 
-    const yearPills = allowedYears
-      .map(
-        (y) => `<button type="button" class="pill-btn ${y === state.selectedYear ? 'active' : ''}" data-action="select-year" data-year="${y}">${y}年</button>`
-      )
+    const yearOptions = allowedYears
+      .map((y) => `<option value="${y}" ${y === state.selectedYear ? 'selected' : ''}>${y}年</option>`)
       .join('');
 
-    const monthGrid = yearSummary.months
+    const monthOptions = yearSummary.months
       .map((m) => {
         const mNum = Number(m.month.slice(5, 7));
-        const isActive = m.month === state.selectedMonth;
-        let dotClass = 'dot-none';
-        let subText = m.spent > 0 ? `已花 ¥${fmtMoney(m.spent)}` : '未设预算';
-        if (m.hasTotalBudget) {
-          dotClass = m.isOverBudget ? 'dot-over' : 'dot-ok';
-          subText = m.isOverBudget
-            ? `超支 ¥${fmtMoney(Math.abs(m.remaining))}`
-            : `余 ¥${fmtMoney(m.remaining)}`;
-        }
-        return `
-          <button type="button" class="month-cell ${isActive ? 'active' : ''}" data-action="select-month" data-month="${m.month}">
-            <div class="month-cell-top">
-              <span>${mNum}月</span>
-              <span class="dot ${dotClass}"></span>
-            </div>
-            <div class="month-cell-sub">${esc(subText)}</div>
-          </button>
-        `;
+        const mark = m.hasTotalBudget ? ' •' : '';
+        return `<option value="${m.month}" ${m.month === state.selectedMonth ? 'selected' : ''}>${mNum}月${mark}</option>`;
       })
       .join('');
 
@@ -604,45 +590,11 @@
       `;
     }
 
-    const catItemsHtml = cur.categoryItems.length > 0
-      ? cur.categoryItems
-          .map((item) => {
-            const pct = Math.min(100, Math.max(0, item.percent));
-            const fillCls = item.isOver ? 'danger' : item.percent >= 80 ? 'warn' : 'ok';
-            return `
-              <div class="cat-budget-item">
-                <div class="cat-budget-top">
-                  <div class="cat-name-wrap">
-                    <span>${esc(item.icon)}</span>
-                    <span>${esc(item.name)}</span>
-                    ${item.isOver ? '<span class="badge badge-danger">已超支</span>' : ''}
-                  </div>
-                  <div class="header-actions">
-                    <span class="subtitle">预算 ¥${fmtMoney(item.budgetAmount)} · 已用 ¥${fmtMoney(item.spent)} · ${item.isOver ? '超支' : '余'} <strong class="${item.isOver ? 'text-danger' : 'text-success'}">¥${fmtMoney(Math.abs(item.remaining))}</strong></span>
-                    <button type="button" class="btn btn-sm btn-outline" data-action="edit-cat-budget" data-cat-id="${esc(item.categoryId)}">编辑</button>
-                    <button type="button" class="btn btn-sm btn-danger-outline" data-action="delete-cat-budget" data-cat-id="${esc(item.categoryId)}">删除</button>
-                  </div>
-                </div>
-                <div class="progress-track">
-                  <div class="progress-fill ${fillCls}" style="width:${pct}%"></div>
-                </div>
-                <div class="progress-meta">
-                  <span>已使用 ${item.percent}%（已自动汇总其下所有二级分类支出）</span>
-                  <span>预算占比 ${cur.baseTotal > 0 ? Math.round((item.budgetAmount / cur.baseTotal) * 100) : 0}%</span>
-                </div>
-              </div>
-            `;
-          })
-          .join('')
-      : '<div class="empty-state">本周期暂未设置分类预算，点击右上角「+ 添加分类预算」为一级分类分配额度。</div>';
+    const visibleMonths = state.showEmptyBudgetMonths
+      ? yearSummary.months
+      : yearSummary.months.filter((m) => m.hasTotalBudget || m.spent > 0 || m.month === state.selectedMonth);
 
-    const unbudgetedHtml = cur.unbudgetedItems.length > 0
-      ? `<p class="subtitle" style="margin-top:12px;">未设预算但有支出的分类：${cur.unbudgetedItems
-          .map((u) => `${esc(u.icon)} ${esc(u.name)}（¥${fmtMoney(u.spent)}）`)
-          .join('、')}</p>`
-      : '';
-
-    const yearRowsHtml = yearSummary.months
+    const yearRowsHtml = visibleMonths
       .map((m) => {
         const mNum = Number(m.month.slice(5, 7));
         const activeCls = m.month === state.selectedMonth ? 'row-active' : '';
@@ -661,24 +613,33 @@
       .join('');
 
     return `
-      <section class="card budget-years-card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">最近 3 个自然年预算视图（${allowedYears[0]} - ${allowedYears[2]}）</h2>
-            <p class="subtitle">${state.selectedYear}年已配置 ${yearSummary.configuredMonths} 个月预算 · 年度基础预算合计 ¥${fmtMoney(yearSummary.totalBase)} · 年度总支出 ¥${fmtMoney(yearSummary.totalSpent)}</p>
+      <section class="card budget-toolbar-card">
+        <div class="budget-toolbar">
+          <div class="budget-toolbar-left">
+            <button type="button" class="btn btn-sm btn-outline" data-action="step-month" data-delta="-1" ${state.selectedMonth <= minMonthStr ? 'disabled' : ''} aria-label="上一周期">◀</button>
+            <select class="select" id="budgetYearSelect" aria-label="选择年份">${yearOptions}</select>
+            <select class="select" id="budgetMonthSelect" aria-label="选择周期月份">${monthOptions}</select>
+            <button type="button" class="btn btn-sm btn-outline" data-action="step-month" data-delta="1" ${state.selectedMonth >= maxMonthStr ? 'disabled' : ''} aria-label="下一周期">▶</button>
+            ${state.selectedMonth !== currentPeriodMonth ? '<button type="button" class="btn btn-sm btn-primary" data-action="goto-current-period">回到本期</button>' : ''}
           </div>
-          <div class="header-actions">
+          <div class="budget-toolbar-right">
             <label class="period-control" for="globalStartDaySelect">
               <span>默认月起算日</span>
               <select class="select" id="globalStartDaySelect">${startDayOpts}</select>
             </label>
-            <div class="year-pills">${yearPills}</div>
           </div>
         </div>
-        <div class="month-grid">${monthGrid}</div>
       </section>
 
       <div class="grid-2 budget-summary-row">
+        <section class="card budget-daily-card">
+          <div class="card-header">
+            <h2 class="card-title">${curMonthLabel} · 动态日预算</h2>
+            <span class="badge badge-primary">${cur.dailyMode === 'current' ? '实时动态' : cur.dailyMode === 'past' ? '历史周期' : '未来周期'}</span>
+          </div>
+          ${dailyHtml}
+        </section>
+
         <section class="card budget-month-card">
           <div class="card-header">
             <div>
@@ -725,34 +686,20 @@
             <span>${cur.carryoverEnabled ? '已开启自动结转（上期剩余顺延 / 超支扣减）' : '未开启上期结转'}</span>
           </div>
         </section>
-
-        <section class="card budget-daily-card">
-          <div class="card-header">
-            <h2 class="card-title">${curMonthLabel} · 动态日预算</h2>
-            <span class="badge badge-primary">${cur.dailyMode === 'current' ? '实时动态' : cur.dailyMode === 'past' ? '历史周期' : '未来周期'}</span>
-          </div>
-          ${dailyHtml}
-        </section>
       </div>
 
       ${renderBudgetCalendarSection(cur)}
 
-      <section class="card budget-cats-card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">${curMonthLabel} · 分类预算（按一级分类汇总二级支出）</h2>
-            <p class="subtitle">已分配分类预算合计：¥${fmtMoney(cur.categoryBudgetSum)} / 基础月总预算 ¥${fmtMoney(cur.baseTotal)}</p>
-          </div>
-          <button type="button" class="btn btn-sm btn-primary" data-action="add-cat-budget">+ 添加分类预算</button>
-        </div>
-        <div class="cat-budget-list">${catItemsHtml}</div>
-        ${unbudgetedHtml}
-      </section>
-
       <section class="card budget-year-table-card">
         <div class="card-header">
-          <h2 class="card-title">${state.selectedYear}年 12 个月预算一览</h2>
-          <span class="subtitle">点击月份可切换上方详情（带 * 为当月单独自定义起止日期）</span>
+          <div>
+            <h2 class="card-title">${state.selectedYear}年${state.showEmptyBudgetMonths ? ' 12 个月预算一览' : '已配置周期一览'}</h2>
+            <p class="subtitle">已配置 ${yearSummary.configuredMonths} 期 · 年度基础预算 ¥${fmtMoney(yearSummary.totalBase)} · 年度总支出 ¥${fmtMoney(yearSummary.totalSpent)}</p>
+          </div>
+          <label class="switch-label">
+            <input type="checkbox" id="toggleEmptyMonths" ${state.showEmptyBudgetMonths ? 'checked' : ''} />
+            <span>显示全部 12 个月</span>
+          </label>
         </div>
         <div class="table-wrap">
           <table class="data-table">
@@ -1174,7 +1121,7 @@
             <span>开启上月剩余/超支自动结转（当前结转：${fmtSignedMoney(cur.carryoverAmount)}）</span>
           </label>
         </div>
-        <p class="subtitle" style="margin:0;">说明：调整起止日期后，本月总预算、分类预算统计、结转与日历动态预算都会自动按该时间范围重算。</p>
+        <p class="subtitle" style="margin:0;">说明：调整起止日期后，本月总预算、结转与日历动态预算都会自动按该时间范围重算。</p>
         <div id="mbErr" class="form-error" style="display:none;"></div>
         <div class="modal-footer">
           <button type="button" class="btn btn-outline" id="mbCancel">取消</button>
@@ -1218,77 +1165,6 @@
         showToast(`已更新 ${state.selectedMonth} 预算设置`, 'success');
         persistAndRender();
       });
-    });
-  }
-
-  function openCategoryBudgetModal(existingCatId) {
-    const isEdit = Boolean(existingCatId);
-    const parentCats = core.getCategoryTree(state.data.categories, 'expense');
-    const curCfg = (state.data.budgets && state.data.budgets[state.selectedMonth]) || { categoryBudgets: {} };
-    const existingAmt = isEdit && curCfg.categoryBudgets ? curCfg.categoryBudgets[existingCatId] : '';
-
-    if (parentCats.length === 0) {
-      showToast('请先在「分类管理」中创建一级支出分类', 'error');
-      return;
-    }
-
-    const catOptions = parentCats
-      .map((c) => `<option value="${esc(c.id)}" ${c.id === existingCatId ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`)
-      .join('');
-
-    const bodyHtml = `
-      <form id="catBudgetForm" class="form-grid">
-        <div class="form-row">
-          <label class="form-label" for="cbCatId">一级支出分类</label>
-          <select class="select" id="cbCatId" ${isEdit ? 'disabled' : ''}>${catOptions}</select>
-        </div>
-        <div class="form-row">
-          <label class="form-label" for="cbAmount">分类预算金额（元）</label>
-          <input type="number" step="0.01" min="0.01" class="input" id="cbAmount" value="${esc(existingAmt)}" required placeholder="例如 1500" />
-        </div>
-        <div id="cbWarnWrap" class="form-error" style="display:none;"></div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-outline" id="cbCancel">取消</button>
-          <button type="button" class="btn btn-primary" id="cbAutoRaiseBtn" style="display:none;">自动调高月总预算并保存</button>
-          <button type="submit" class="btn btn-primary" id="cbSubmitBtn">保存</button>
-        </div>
-      </form>
-    `;
-
-    openModal(isEdit ? '编辑分类预算' : '添加分类预算', bodyHtml, (body) => {
-      body.querySelector('#cbCancel').addEventListener('click', closeModal);
-      const warnWrap = body.querySelector('#cbWarnWrap');
-      const raiseBtn = body.querySelector('#cbAutoRaiseBtn');
-
-      const submitWithOption = (autoRaiseTotal) => {
-        const catId = isEdit ? existingCatId : body.querySelector('#cbCatId').value;
-        const amount = body.querySelector('#cbAmount').value;
-        const res = core.setCategoryBudget(
-          state.data,
-          state.selectedMonth,
-          catId,
-          amount,
-          { autoRaiseTotal },
-          state.todayStr
-        );
-        if (!res.ok) {
-          warnWrap.textContent = res.error;
-          warnWrap.style.display = 'block';
-          if (res.needRaiseTotal) {
-            raiseBtn.style.display = 'inline-flex';
-          }
-          return;
-        }
-        closeModal();
-        showToast('分类预算已保存', 'success');
-        persistAndRender();
-      };
-
-      body.querySelector('#catBudgetForm').addEventListener('submit', (e) => {
-        e.preventDefault();
-        submitWithOption(false);
-      });
-      raiseBtn.addEventListener('click', () => submitWithOption(true));
     });
   }
 
@@ -1842,6 +1718,34 @@
   }
 
   function wireBudgetTabEvents(main) {
+    const yearSel = main.querySelector('#budgetYearSelect');
+    if (yearSel) {
+      yearSel.addEventListener('change', () => {
+        state.selectedYear = Number(yearSel.value);
+        state.selectedMonth = `${state.selectedYear}-${state.selectedMonth.slice(5, 7)}`;
+        state.selectedCalendarDate = null;
+        render();
+      });
+    }
+
+    const monthSel = main.querySelector('#budgetMonthSelect');
+    if (monthSel) {
+      monthSel.addEventListener('change', () => {
+        state.selectedMonth = monthSel.value;
+        state.selectedYear = Number(state.selectedMonth.slice(0, 4));
+        state.selectedCalendarDate = null;
+        render();
+      });
+    }
+
+    const emptyMonthsToggle = main.querySelector('#toggleEmptyMonths');
+    if (emptyMonthsToggle) {
+      emptyMonthsToggle.addEventListener('change', () => {
+        state.showEmptyBudgetMonths = emptyMonthsToggle.checked;
+        render();
+      });
+    }
+
     const globalStartSel = main.querySelector('#globalStartDaySelect');
     if (globalStartSel) {
       globalStartSel.addEventListener('change', () => {
@@ -1878,10 +1782,22 @@
       if (!btn) return;
       const action = btn.dataset.action;
 
-      if (action === 'select-year') {
-        state.selectedYear = Number(btn.dataset.year);
-        state.selectedMonth = `${state.selectedYear}-${state.selectedMonth.slice(5, 7)}`;
-        state.selectedCalendarDate = null;
+      if (action === 'step-month') {
+        const allowedYears = core.getAllowedYears(state.todayStr);
+        const minM = `${allowedYears[0]}-01`;
+        const maxM = `${allowedYears[allowedYears.length - 1]}-12`;
+        const next = core.addMonths(state.selectedMonth, Number(btn.dataset.delta || 0));
+        if (next >= minM && next <= maxM) {
+          state.selectedMonth = next;
+          state.selectedYear = Number(next.slice(0, 4));
+          state.selectedCalendarDate = null;
+          render();
+        }
+      } else if (action === 'goto-current-period') {
+        const activeMonth = core.findBudgetMonthForDate(state.data, state.todayStr);
+        state.selectedMonth = activeMonth;
+        state.selectedYear = Number(activeMonth.slice(0, 4));
+        state.selectedCalendarDate = state.todayStr;
         render();
       } else if (action === 'select-month') {
         state.selectedMonth = btn.dataset.month;
@@ -1895,16 +1811,6 @@
         openTransactionModal(null, btn.dataset.date);
       } else if (action === 'edit-month-budget') {
         openMonthBudgetModal();
-      } else if (action === 'add-cat-budget') {
-        openCategoryBudgetModal(null);
-      } else if (action === 'edit-cat-budget') {
-        openCategoryBudgetModal(btn.dataset.catId);
-      } else if (action === 'delete-cat-budget') {
-        if (window.confirm('确定删除该分类预算吗？删除后不会影响已有账单。')) {
-          core.deleteCategoryBudget(state.data, state.selectedMonth, btn.dataset.catId);
-          showToast('已删除分类预算', 'info');
-          persistAndRender();
-        }
       }
     };
   }
