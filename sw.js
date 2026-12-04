@@ -1,15 +1,15 @@
 'use strict';
 
-const CACHE_NAME = 'ledger-web-v12';
+const CACHE_NAME = 'ledger-web-v13';
 const APP_SHELL_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=12',
+  './styles.css?v=13',
   './manifest.webmanifest',
-  './js/core.js?v=12',
-  './js/store.js?v=12',
-  './js/sync.js?v=12',
-  './js/app.js?v=12',
+  './js/core.js?v=13',
+  './js/store.js?v=13',
+  './js/sync.js?v=13',
+  './js/app.js?v=13',
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png'

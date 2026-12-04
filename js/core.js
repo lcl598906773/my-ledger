@@ -651,15 +651,44 @@
 
     const rawLines = text
       .split(/\r?\n/)
-      .map((l) => l.trim())
+      .map((l) => l.replace(/\uFFFD/g, '').trim())
       .filter(Boolean);
 
-    const noiseLineRe = /^(?:\d{1,2}:\d{2}(?::\d{2})?|1?\d{1,2}%|5G|4G|3G|LTE|HD|Wi-?Fi|中国移动|中国联通|中国电信)$/i;
-    const lines = rawLines.filter((l) => !noiseLineRe.test(l));
+    const noiseLineRe = /^(?:\d{1,2}:\d{2}(?::\d{2})?\d?|1?\d{1,2}%|5G|4G|3G|LTE|HD|Wi-?Fi|中国移动|中国联通|中国电信|微信|[<＜>＞«»·•…\-_=+|\\\/~`^&*!?？。\s]+)$/i;
+    const filteredLines = rawLines.filter((l) => !noiseLineRe.test(l));
+
+    // Pair column-by-column 2-column OCR tables (e.g. K label lines followed by K value lines)
+    const pureLabelRe = /^[\u4e00-\u9fa5A-Za-z]{2,8}[：:]$/;
+    const lines = [];
+    for (let idx = 0; idx < filteredLines.length; ) {
+      let labelRun = 0;
+      while (idx + labelRun < filteredLines.length && pureLabelRe.test(filteredLines[idx + labelRun])) {
+        labelRun += 1;
+      }
+      if (labelRun >= 2 && idx + labelRun * 2 <= filteredLines.length) {
+        let valuesLookValid = true;
+        for (let j = 0; j < labelRun; j++) {
+          if (pureLabelRe.test(filteredLines[idx + labelRun + j])) {
+            valuesLookValid = false;
+            break;
+          }
+        }
+        if (valuesLookValid) {
+          for (let j = 0; j < labelRun; j++) {
+            lines.push(`${filteredLines[idx + j]} ${filteredLines[idx + labelRun + j]}`);
+          }
+          idx += labelRun * 2;
+          continue;
+        }
+      }
+      lines.push(filteredLines[idx]);
+      idx += 1;
+    }
+
     const cleanedText = lines.join('\n');
 
     // 1. Detect income vs expense
-    const incomeRe = /已收钱|收款成功|收到转账|收到红包|已存入零钱|退款成功|已退款|到账成功|报销到账|工资|薪资|奖金/;
+    const incomeRe = /已收钱|收款成功|收到转账|收到红包|已存入零钱|退款成功|已退款|到账成功|报销到账|工资|薪资|奖金|存入|转入|入账|返现|代发/;
     const hasPlusCurrency = /(?:^|\n)\s*\+\s*[¥￥]?\s*\d[\d,]*(?:\.\d{1,2})?\s*元?\s*(?:\n|$)/.test(cleanedText);
     const type = (incomeRe.test(cleanedText) || hasPlusCurrency) ? 'income' : 'expense';
 
@@ -684,8 +713,9 @@
 
     // 3. Amount extraction with priority scoring
     const discountClauseRe = /(?:已优惠|已减|立减|优惠|抵扣|满\d+减|省)\s*[¥￥]?\s*\d[\d,]*(?:\.\d{1,2})?\s*元?/g;
-    const skipBalanceLineRe = /^(?:优惠|立减|已减|抵扣|可用额度|当前余额|账户余额|剩余额度|订单编号|交易单号|商户单号|流水号)/;
-    const amountCueRe = /实付|应付|付款|支付|金额|收款|合计|总计|交易成功|支付成功|付款成功|已收钱/;
+    const skipBalanceLineRe = /^(?:优惠|立减|已减|抵扣|可用额度|信用额度|授信额度|当前余额|账户余额|零钱余额|卡内余额|剩余额度|余额|订单编号|交易单号|商户单号|流水号|交易时间|支付时间|创建时间)/;
+    const skipBalanceLabelRe = /^(?:优惠|立减|已减|抵扣|可用额度|信用额度|授信额度|当前余额|账户余额|零钱余额|卡内余额|剩余额度|余额|订单编号|交易单号|商户单号|流水号|交易时间|支付时间|创建时间)[：:\s]*$/;
+    const amountCueRe = /实付|应付|付款|支付|金额|收款|合计|总计|交易成功|支付成功|付款成功|已收钱|交易金额|消费金额|入账金额|扣款金额|支出金额|转账金额|红包金额/;
 
     let bestAmount = null;
     let bestScore = -1;
@@ -693,24 +723,49 @@
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       if (skipBalanceLineRe.test(line)) continue;
+      if (i > 0 && skipBalanceLabelRe.test(lines[i - 1])) continue;
 
       let s = line
         .replace(discountClauseRe, ' ')
         .replace(/\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?/g, ' ')
         .replace(/\d{1,2}月\d{1,2}日/g, ' ')
         .replace(/\b\d{1,2}\/\d{1,2}\b/g, ' ')
-        .replace(/\d{1,2}:\d{2}(?::\d{2})?/g, ' ')
+        .replace(/\d{1,2}时\d{1,2}分(?:\d{1,2}秒)?/g, ' ')
+        .replace(/\d{1,2}:\d{2}(?::\d{2})?\d*/g, ' ')
         .replace(/\d+(?:\.\d+)?%/g, ' ')
         .replace(/(?:\(|（|尾号)\s*\d{4}\s*(?:\)|）)?/g, ' ');
 
-      const standaloneMatch = s.match(/^[+-]?\s*([¥￥])?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(元)?$/);
-      if (standaloneMatch) {
-        const num = round2(standaloneMatch[2].replace(/,/g, ''));
-        const intDigits = standaloneMatch[2].replace(/,/g, '').split('.')[0].length;
+      const hasCue = amountCueRe.test(line) || (i > 0 && amountCueRe.test(lines[i - 1]));
+
+      const labeledAmtMatch = s.match(/(?:交易金额|实付金额|实付|应付|付款金额|支付金额|消费金额|扣款金额|入账金额|收款金额|金额)[：:\s]*([+-])?\s*([¥￥])?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(元)?/);
+      if (labeledAmtMatch) {
+        const num = round2(labeledAmtMatch[3].replace(/,/g, ''));
+        const intDigits = labeledAmtMatch[3].replace(/,/g, '').split('.')[0].length;
         if (num > 0 && num <= 1000000 && intDigits <= 6) {
+          if (200 > bestScore) {
+            bestScore = 200;
+            bestAmount = num;
+          }
+          continue;
+        }
+      }
+
+      const standaloneMatch = s.match(/^([+-])?\s*([¥￥])?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(元)?$/);
+      if (standaloneMatch) {
+        const num = round2(standaloneMatch[3].replace(/,/g, ''));
+        const intDigits = standaloneMatch[3].replace(/,/g, '').split('.')[0].length;
+        const hasSign = Boolean(standaloneMatch[1]);
+        const hasCurrency = Boolean(standaloneMatch[2] || standaloneMatch[4]);
+        const hasDecimals = /\.\d{1,2}$/.test(standaloneMatch[3]);
+        if (
+          num > 0 &&
+          num <= 1000000 &&
+          intDigits <= 6 &&
+          (lines.length < 2 || hasCurrency || hasDecimals || hasSign || hasCue)
+        ) {
           let score = 100;
-          if (standaloneMatch[1] || standaloneMatch[3]) score += 20;
-          if (/\.\d{1,2}$/.test(standaloneMatch[2])) score += 10;
+          if (hasCurrency) score += 20;
+          if (hasDecimals) score += 10;
           if (i > 0 && amountCueRe.test(lines[i - 1])) score += 30;
           if (score > bestScore) {
             bestScore = score;
@@ -720,19 +775,24 @@
         }
       }
 
-      const tokenRe = /([¥￥])?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(元)?/g;
+      const tokenRe = /([+-])?\s*([¥￥])?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(元)?/g;
       let m;
       while ((m = tokenRe.exec(s)) !== null) {
-        const rawNumStr = m[2].replace(/,/g, '');
+        const rawNumStr = m[3].replace(/,/g, '');
         const intPart = rawNumStr.split('.')[0];
         if (intPart.length >= 7) continue;
         const num = round2(rawNumStr);
         if (!(num > 0 && num <= 1000000)) continue;
 
-        const hasCurrency = Boolean(m[1] || m[3]);
+        const hasSign = Boolean(m[1]);
+        const hasCurrency = Boolean(m[2] || m[4]);
         const hasDecimals = /\.\d{1,2}$/.test(rawNumStr);
+        if (lines.length >= 2 && !hasCurrency && !hasDecimals && !hasSign && !hasCue) {
+          continue;
+        }
+
         let score = hasCurrency ? 60 : (hasDecimals ? 35 : 15);
-        if (amountCueRe.test(line) || (i > 0 && amountCueRe.test(lines[i - 1]))) {
+        if (hasCue) {
           score += 30;
         }
         if (score > bestScore) {
@@ -744,8 +804,8 @@
 
     // 4. Merchant / Note extraction
     let note = '';
-    const boilerplateLineRe = /^(?:支付成功|付款成功|交易成功|转账成功|收款成功|完成|关闭|返回|微信支付|支付宝|云闪付|付款方式|支付方式|支付时间|创建时间|交易时间|当前状态|账单详情|查看账单|商家详情|零钱|零钱通|花呗|借呗|余额宝|亲情卡|微信零钱|实付金额|付款金额|优惠信息|订单编号|交易单号|商户单号|当前时间)$/i;
-    const skipNoteLineRe = /(?:信用卡|储蓄卡|尾号|已减|立减|优惠|可用额度|订单编号|交易单号|商户单号|\d{4}[-/年]\d{1,2}[-/月]\d{1,2})/;
+    const boilerplateLineRe = /^(?:支付成功|付款成功|交易成功|转账成功|收款成功|交易结果通知|交易提醒|动账通知|消费提醒|完成|关闭|返回|查看详情|详情|微信|微信支付|支付宝|云闪付|中国建设银行|中国工商银行|中国农业银行|中国银行|招商银行|交通银行|中信银行|浦发银行|民生银行|兴业银行|平安银行|光大银行|广发银行|邮储银行|付款方式|支付方式|支付时间|创建时间|交易时间|当前状态|账单详情|查看账单|商家详情|零钱|零钱通|花呗|借呗|余额宝|亲情卡|微信零钱|实付金额|付款金额|交易金额|可用额度|优惠信息|订单编号|交易单号|商户单号|当前时间)$/i;
+    const skipNoteLineRe = /(?:信用卡|储蓄卡|尾号|已减|立减|优惠|可用额度|订单编号|交易单号|商户单号|\d{4}[-/年]\d{1,2}[-/月]\d{1,2}|\d{1,2}时\d{1,2}分)/;
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
@@ -768,6 +828,24 @@
       }
     }
 
+    if (!note) {
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const typeLabelMatch = line.match(/^(?:交易类型|交易说明|摘要|用途|说明)[：:\s]*(.*)$/);
+        if (typeLabelMatch) {
+          let val = typeLabelMatch[1].trim();
+          if (!val && i + 1 < lines.length && !boilerplateLineRe.test(lines[i + 1])) {
+            val = lines[i + 1].trim();
+          }
+          val = val.replace(/尾号\d{4}/g, '').trim();
+          if (val && !boilerplateLineRe.test(val)) {
+            note = val;
+            break;
+          }
+        }
+      }
+    }
+
     if (!note && lines.length === 1) {
       const stripped = lines[0]
         .replace(/昨天|前天|今天/g, ' ')
@@ -786,6 +864,8 @@
       for (const line of lines) {
         if (boilerplateLineRe.test(line)) continue;
         if (skipNoteLineRe.test(line)) continue;
+        if (/^\d{1,2}:\d{2}/.test(line)) continue;
+        if (/^[<＜>＞«»·•…\-_=+|\\\/~`^&*!?？。\s]+$/.test(line)) continue;
         if (/^[+-]?\s*[¥￥]?\s*\d[\d,]*(?:\.\d{1,2})?\s*元?$/.test(line)) continue;
         if (/^\d{4}[-/年]\d{1,2}/.test(line)) continue;
         note = line;

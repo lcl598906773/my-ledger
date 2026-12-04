@@ -1035,10 +1035,19 @@
       `
       : '';
 
+    const ocrTruncatedHint = (
+      fromOcr &&
+      pf.rawText &&
+      (pf.rawText.includes('\uFFFD') || (!pf.amount && String(pf.rawText || '').trim().length < 15))
+    )
+      ? '<p class="subtitle" style="margin:8px 0 0;color:var(--warning);">提示：若仅传入了顶部标题（文字被快捷指令截断），请在「⚡ 截屏记账」教程中将第 3 步改为「Base64 编码」并使用 <code>?b64=</code>。</p>'
+      : '';
+
     const ocrRawHtml = (fromOcr && pf.rawText)
       ? `
         <details class="sync-guide">
           <summary>查看识别到的原始截图文字</summary>
+          ${ocrTruncatedHint}
           <pre class="ocr-raw-pre">${esc(pf.rawText)}</pre>
         </details>
       `
@@ -1809,6 +1818,7 @@
     const basePageUrl = window.location.protocol === 'file:'
       ? 'https://lcl598906773.github.io/my-ledger/'
       : `${window.location.origin}${window.location.pathname}`;
+    const b64PrefixUrl = `${basePageUrl}?b64=`;
     const ocrPrefixUrl = `${basePageUrl}?ocr=`;
 
     const renderRulesListHtml = () => {
@@ -1834,25 +1844,29 @@
     const bodyHtml = `
       <div class="form-grid">
         <div class="form-row">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-            <span class="form-label">iPhone 快捷指令目标网址前缀</span>
-            <button type="button" class="btn btn-sm btn-primary" id="btnCopyShortcutUrl">复制前缀</button>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="form-label">iPhone 快捷指令网址前缀（推荐 <code>?b64=</code> 防截断）</span>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-sm btn-primary" id="btnCopyB64Url">复制 ?b64= 前缀</button>
+              <button type="button" class="btn btn-sm btn-outline" id="btnCopyShortcutUrl">复制 ?ocr= 前缀</button>
+            </div>
           </div>
-          <div class="shortcut-url-box" id="shortcutUrlText">${esc(ocrPrefixUrl)}</div>
+          <div class="shortcut-url-box" id="shortcutUrlText">${esc(b64PrefixUrl)}</div>
         </div>
 
         <details class="sync-guide" open>
-          <summary>iPhone「轻点背面」截屏记账 4 步配置教程</summary>
+          <summary>iPhone「轻点背面」截屏记账 5 步配置教程（防截断稳版）</summary>
           <ol>
             <li>打开 iPhone 自带<strong>「快捷指令」</strong>App → 点右上角 <strong>+</strong> 新建快捷指令（命名如：<code>截屏记账</code>）。</li>
-            <li>依次添加这 4 个操作：
+            <li>依次添加这 5 个操作：
               <br/>① <strong>截屏</strong>（不会存相册，只在当前流程里用）
               <br/>② <strong>从图像提取文本</strong>（选择上一步「截屏」）
-              <br/>③ <strong>URL 编码</strong>（选择上一步「图像中的文本」）
-              <br/>④ <strong>打开 URL</strong>：先粘贴上方网址前缀 <code>${esc(ocrPrefixUrl)}</code>，紧接着在后面插入上一步「<strong>URL 编码后的文本</strong>」
+              <br/>③ <strong>Base64 编码</strong>（选择上一步「图像中的文本」，点开“显示更多”把「换行」设为<strong>无</strong>，可 100% 避免特殊符号/图标截断）
+              <br/>④ <strong>文本</strong>：先粘贴上方 <code>${esc(b64PrefixUrl)}</code>，光标紧挨 <code>=</code> 后面插入上一步「<strong>Base64 编码后的文本</strong>」（注意放在同一条文本里，别换行别加空格）
+              <br/>⑤ <strong>打开 URL</strong>：选择上一步的「<strong>文本</strong>」
             </li>
             <li>打开 iPhone <strong>设置 → 辅助功能 → 触控 → 轻点背面 → 轻点两下</strong> → 选中 <code>截屏记账</code>。</li>
-            <li><strong>重要提示</strong>：快捷指令会用 Safari 打开网页。首次使用请在 Safari 里点「☁️ 云同步 → 粘贴配置」绑定一次同一份 GitHub 云同步配置；之后每次在微信/支付宝付完款敲两下手机背面，Safari 就会自动填好金额和分类，点一下确认并自动同步到云端。</li>
+            <li><strong>重要提示</strong>：不要在快捷指令编辑页直接点 ▶ 运行（会截到快捷指令自身），请切到账单截图或付款成功页后轻点手机背面。若沿用旧的 <code>URL 编码 + ?ocr=</code>，同样需用「文本」动作拼接再传给「打开 URL」。</li>
           </ol>
         </details>
 
@@ -1897,18 +1911,21 @@
         wireCategoryPickerEvents(body, 'rule', t);
       });
 
-      body.querySelector('#btnCopyShortcutUrl').addEventListener('click', async () => {
+      const copyPrefix = async (urlVal, label) => {
         try {
           if (navigator.clipboard && navigator.clipboard.writeText) {
-            await navigator.clipboard.writeText(ocrPrefixUrl);
-            showToast('已复制快捷指令网址前缀', 'success');
+            await navigator.clipboard.writeText(urlVal);
+            showToast(`已复制 ${label} 网址前缀`, 'success');
             return;
           }
         } catch (e) {
           // fallback
         }
-        window.prompt('请复制下方快捷指令网址前缀：', ocrPrefixUrl);
-      });
+        window.prompt(`请复制下方 ${label} 网址前缀：`, urlVal);
+      };
+
+      body.querySelector('#btnCopyB64Url').addEventListener('click', () => copyPrefix(b64PrefixUrl, '?b64='));
+      body.querySelector('#btnCopyShortcutUrl').addEventListener('click', () => copyPrefix(ocrPrefixUrl, '?ocr='));
 
       body.querySelector('#btnTestOcrParse').addEventListener('click', () => {
         const raw = (body.querySelector('#quickTestInput').value || '').trim();
@@ -2350,19 +2367,78 @@
 
   // ==================== Bootstrap ====================
 
-  async function init() {
-    const searchParams = new URLSearchParams(window.location.search || '');
-    const hasOcrParam = searchParams.has('ocr') || searchParams.has('quick');
-    let rawOcr = searchParams.get('ocr') || searchParams.get('quick') || '';
-    if (hasOcrParam && window.location.hash) {
-      let decodedHash = window.location.hash;
-      try {
-        decodedHash = decodeURIComponent(window.location.hash);
-      } catch (e) {
-        decodedHash = window.location.hash;
-      }
-      rawOcr += decodedHash;
+  function safeDecodeQueryValue(str) {
+    if (!str) return '';
+    try {
+      return decodeURIComponent(str);
+    } catch (e) {
+      return str.replace(/(?:%[0-9A-Fa-f]{2})+/g, (seq) => {
+        try {
+          return decodeURIComponent(seq);
+        } catch (err) {
+          return seq;
+        }
+      });
     }
+  }
+
+  function decodeBase64Utf8(b64Raw) {
+    if (!b64Raw) return '';
+    let s = safeDecodeQueryValue(String(b64Raw))
+      .replace(/[\s\r\n]+/g, '')
+      .replace(/-/g, '+')
+      .replace(/_/g, '/');
+    const pad = s.length % 4;
+    if (pad > 0) s += '='.repeat(4 - pad);
+    const bin = atob(s);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return typeof TextDecoder !== 'undefined'
+      ? new TextDecoder('utf-8').decode(bytes)
+      : decodeURIComponent(escape(bin));
+  }
+
+  function extractRawQuickEntry(searchStr, hashStr) {
+    const query = String(searchStr || '');
+    const b64Match = query.match(/(?:^\?|&)b64=([^#]*)/);
+    if (b64Match) {
+      let b64Part = b64Match[1];
+      const nextParamIdx = b64Part.search(/&(?:amount|note|type|date)=/);
+      if (nextParamIdx !== -1) b64Part = b64Part.slice(0, nextParamIdx);
+      let rawOcr = '';
+      try {
+        rawOcr = decodeBase64Utf8(b64Part);
+      } catch (err) {
+        console.warn('Base64 OCR decode failed:', err);
+      }
+      return { hasOcrParam: true, rawOcr };
+    }
+
+    const ocrMatch = query.match(/(?:^\?|&)(?:ocr|quick)=/);
+    if (ocrMatch) {
+      const startIdx = ocrMatch.index + ocrMatch[0].length;
+      let rawSlice = query.slice(startIdx);
+      const nextParamIdx = rawSlice.search(/&(?:amount|note|type|date)=/);
+      if (nextParamIdx !== -1) {
+        rawSlice = rawSlice.slice(0, nextParamIdx);
+      }
+      let rawOcr = safeDecodeQueryValue(rawSlice);
+      if (hashStr) {
+        rawOcr += safeDecodeQueryValue(String(hashStr));
+      }
+      return { hasOcrParam: true, rawOcr };
+    }
+
+    return { hasOcrParam: false, rawOcr: '' };
+  }
+
+  async function init() {
+    const searchStr = window.location.search || '';
+    const hashStr = window.location.hash || '';
+    const searchParams = new URLSearchParams(searchStr);
+    const { hasOcrParam, rawOcr } = extractRawQuickEntry(searchStr, hashStr);
     const paramAmount = searchParams.get('amount');
     const paramNote = searchParams.get('note');
     const paramType = searchParams.get('type');
