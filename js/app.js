@@ -1002,17 +1002,52 @@
 
   // ==================== Modals ====================
 
-  function openTransactionModal(existingTx, prefillDate) {
+  function openTransactionModal(existingTx, prefillDate, prefillObj) {
     const isEdit = Boolean(existingTx);
-    let currentType = isEdit ? existingTx.type : 'expense';
-    let currentCatId = isEdit ? existingTx.categoryId : '';
-    const defaultDate = isEdit ? existingTx.date : (prefillDate || state.todayStr);
-    const defaultAmount = isEdit ? existingTx.amount : '';
-    const defaultNote = isEdit ? existingTx.note : '';
+    const pf = (!isEdit && prefillObj && typeof prefillObj === 'object') ? prefillObj : null;
+    let currentType = isEdit ? existingTx.type : (pf && pf.type ? pf.type : 'expense');
+    let currentCatId = isEdit ? existingTx.categoryId : (pf && pf.categoryId ? pf.categoryId : '');
+    const defaultDate = isEdit ? existingTx.date : ((pf && pf.date) || prefillDate || state.todayStr);
+    const defaultAmount = isEdit ? existingTx.amount : (pf && pf.amount != null ? pf.amount : '');
+    const defaultNote = isEdit ? existingTx.note : (pf && pf.note ? pf.note : '');
     const defaultInclude = isEdit ? existingTx.includeInBudget !== false : true;
+    const fromOcr = Boolean(pf && pf.fromOcr);
+
+    const ocrQuickPasteHtml = !isEdit
+      ? `
+        <div class="ocr-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span class="form-label" style="margin:0;">⚡ 粘贴付款文字 / 一句话快速识别</span>
+            <button type="button" class="btn btn-sm btn-outline" id="txQuickParseBtn">识别填充</button>
+          </div>
+          <textarea class="input ocr-textarea" id="txQuickInput" placeholder="例如：午饭35、昨天打车28.5，或直接粘贴微信/支付宝账单截图文字"></textarea>
+        </div>
+      `
+      : '';
+
+    const ocrRawHtml = (fromOcr && pf.rawText)
+      ? `
+        <details class="sync-guide">
+          <summary>查看识别到的原始截图文字</summary>
+          <pre class="ocr-raw-pre">${esc(pf.rawText)}</pre>
+        </details>
+      `
+      : '';
+
+    const saveRuleHtml = (fromOcr && defaultNote)
+      ? `
+        <div class="form-row">
+          <label class="switch-label">
+            <input type="checkbox" id="txSaveRuleChk" />
+            <span>记住分类规则：以后包含「${esc(defaultNote)}」自动归入所选分类</span>
+          </label>
+        </div>
+      `
+      : '';
 
     const buildBody = () => `
       <form id="txForm" class="form-grid">
+        ${ocrQuickPasteHtml}
         <div class="form-row-2">
           <div class="form-row">
             <label class="form-label" for="txType">收支类型</label>
@@ -1041,6 +1076,8 @@
           <label class="form-label" for="txNote">备注</label>
           <input type="text" class="input" id="txNote" value="${esc(defaultNote)}" placeholder="可选备注说明" />
         </div>
+        ${saveRuleHtml}
+        ${ocrRawHtml}
         <div id="txFormError" class="form-error" style="display:none;"></div>
         <div class="modal-footer">
           <button type="button" class="btn btn-outline" id="txCancelBtn">取消</button>
@@ -1049,7 +1086,8 @@
       </form>
     `;
 
-    openModal(isEdit ? '编辑账单' : '记一笔', buildBody(), (body) => {
+    const modalTitle = isEdit ? '编辑账单' : (fromOcr ? '⚡ 截屏识别确认' : '记一笔');
+    openModal(modalTitle, buildBody(), (body) => {
       wireCategoryPickerEvents(body, 'tx', currentType);
       const typeSel = body.querySelector('#txType');
       const budgetRow = body.querySelector('#txBudgetRow');
@@ -1062,6 +1100,38 @@
         pickerWrap.innerHTML = renderCategoryPickerHtml('tx', currentType, '');
         wireCategoryPickerEvents(body, 'tx', currentType);
       });
+
+      const parseBtn = body.querySelector('#txQuickParseBtn');
+      if (parseBtn) {
+        parseBtn.addEventListener('click', () => {
+          const raw = (body.querySelector('#txQuickInput').value || '').trim();
+          if (!raw) {
+            showToast('请先输入或粘贴消费文字', 'info');
+            return;
+          }
+          const parsed = core.parseQuickOrOcrText(
+            raw,
+            state.data.categories,
+            state.data.settings && state.data.settings.categoryRules,
+            state.todayStr
+          );
+          currentType = parsed.type;
+          typeSel.value = currentType;
+          budgetRow.style.display = currentType === 'expense' ? '' : 'none';
+          if (parsed.amount != null) {
+            body.querySelector('#txAmount').value = parsed.amount;
+          }
+          if (parsed.date) {
+            body.querySelector('#txDate').value = parsed.date;
+          }
+          if (parsed.note) {
+            body.querySelector('#txNote').value = parsed.note;
+          }
+          pickerWrap.innerHTML = renderCategoryPickerHtml('tx', currentType, parsed.categoryId);
+          wireCategoryPickerEvents(body, 'tx', currentType);
+          showToast('已识别并填充表单，请核对后保存', 'success');
+        });
+      }
 
       body.querySelector('#txCancelBtn').addEventListener('click', closeModal);
       body.querySelector('#txForm').addEventListener('submit', (e) => {
@@ -1083,9 +1153,44 @@
           errBox.style.display = 'block';
           return;
         }
+
+        const saveRuleChk = body.querySelector('#txSaveRuleChk');
+        if (saveRuleChk && saveRuleChk.checked) {
+          const kw = String(payload.note || defaultNote).trim();
+          if (kw) {
+            core.addCategoryRule(state.data, { keyword: kw, categoryId: payload.categoryId });
+          }
+        }
+
         closeModal();
         showToast(isEdit ? '账单已更新' : '记账成功', 'success');
-        persistAndRender();
+
+        if (fromOcr && sync && state.syncConfig && state.syncConfig.token) {
+          if (state.syncTimer) {
+            clearTimeout(state.syncTimer);
+            state.syncTimer = null;
+          }
+          store.saveData(state.data);
+          render();
+          state.syncState = 'syncing';
+          updateSyncStatusUi();
+          sync.pushToGist(state.syncConfig, state.data, core).then((pushRes) => {
+            if (pushRes && pushRes.ok) {
+              state.syncConfig = sync.saveSyncConfig({
+                ...state.syncConfig,
+                gistId: pushRes.gistId || state.syncConfig.gistId,
+                lastSyncAt: new Date().toISOString(),
+                lastSyncStatus: 'ok'
+              });
+              state.syncState = 'idle';
+            } else {
+              state.syncState = 'error';
+            }
+            updateSyncStatusUi();
+          });
+        } else {
+          persistAndRender();
+        }
       });
     });
   }
@@ -1689,6 +1794,152 @@
     });
   }
 
+  function openQuickShortcutModal() {
+    const basePageUrl = window.location.protocol === 'file:'
+      ? 'https://lcl598906773.github.io/my-ledger/'
+      : `${window.location.origin}${window.location.pathname}`;
+    const ocrPrefixUrl = `${basePageUrl}?ocr=`;
+
+    const renderRulesListHtml = () => {
+      const rules = (state.data.settings && state.data.settings.categoryRules) || [];
+      if (rules.length === 0) {
+        return '<div class="subtitle">暂无自定义规则（内置已支持常见餐饮、饮品、打车、地铁、会员等商户自动分类）。</div>';
+      }
+      return `
+        <div class="rule-list">
+          ${rules.map((r) => {
+            const label = core.getCategoryPathLabel(state.data.categories, r.categoryId, '已删除分类');
+            return `
+              <div class="rule-item">
+                <span>关键词 <strong>「${esc(r.keyword)}」</strong> → ${esc(label)}</span>
+                <button type="button" class="btn btn-sm btn-danger-outline" data-del-rule="${esc(r.id)}">删除</button>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    };
+
+    const bodyHtml = `
+      <div class="form-grid">
+        <div class="form-row">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span class="form-label">iPhone 快捷指令目标网址前缀</span>
+            <button type="button" class="btn btn-sm btn-primary" id="btnCopyShortcutUrl">复制前缀</button>
+          </div>
+          <div class="shortcut-url-box" id="shortcutUrlText">${esc(ocrPrefixUrl)}</div>
+        </div>
+
+        <details class="sync-guide" open>
+          <summary>iPhone「轻点背面」截屏记账 4 步配置教程</summary>
+          <ol>
+            <li>打开 iPhone 自带<strong>「快捷指令」</strong>App → 点右上角 <strong>+</strong> 新建快捷指令（命名如：<code>截屏记账</code>）。</li>
+            <li>依次添加这 4 个操作：
+              <br/>① <strong>截屏</strong>（不会存相册，只在当前流程里用）
+              <br/>② <strong>从图像提取文本</strong>（选择上一步「截屏」）
+              <br/>③ <strong>URL 编码</strong>（选择上一步「图像中的文本」）
+              <br/>④ <strong>打开 URL</strong>：先粘贴上方网址前缀 <code>${esc(ocrPrefixUrl)}</code>，紧接着在后面插入上一步「<strong>URL 编码后的文本</strong>」
+            </li>
+            <li>打开 iPhone <strong>设置 → 辅助功能 → 触控 → 轻点背面 → 轻点两下</strong> → 选中 <code>截屏记账</code>。</li>
+            <li><strong>重要提示</strong>：快捷指令会用 Safari 打开网页。首次使用请在 Safari 里点「☁️ 云同步 → 粘贴配置」绑定一次同一份 GitHub 云同步配置；之后每次在微信/支付宝付完款敲两下手机背面，Safari 就会自动填好金额和分类，点一下确认并自动同步到云端。</li>
+          </ol>
+        </details>
+
+        <div class="ocr-box">
+          <span class="form-label">测试识别（可粘贴任意付款截图文字测试效果）</span>
+          <textarea class="input ocr-textarea" id="quickTestInput" placeholder="例如：支付成功&#10;-18.50&#10;付款给 瑞幸咖啡"></textarea>
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="button" class="btn btn-sm btn-outline" id="btnTestOcrParse">解析并预览入账弹窗</button>
+          </div>
+        </div>
+
+        <div class="form-row" style="border-top:1px dashed var(--border); padding-top:10px;">
+          <span class="form-label">自定义关键词自动分类规则</span>
+          <div id="rulesListWrap">${renderRulesListHtml()}</div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-row-2">
+            <select class="select" id="ruleTypeSel">
+              <option value="expense">支出分类</option>
+              <option value="income">收入分类</option>
+            </select>
+            <input type="text" class="input" id="ruleKeywordInput" placeholder="输入关键词，如 瑞幸 / 山姆" />
+          </div>
+          <div id="ruleCatPickerWrap" style="margin-top:8px;">${renderCategoryPickerHtml('rule', 'expense', '')}</div>
+          <div style="display:flex;justify-content:flex-end;margin-top:8px;">
+            <button type="button" class="btn btn-sm btn-primary" id="btnAddCategoryRule">+ 添加自动分类规则</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    openModal('⚡ iPhone 截屏快捷记账 & 分类规则', bodyHtml, (body) => {
+      const ruleTypeSel = body.querySelector('#ruleTypeSel');
+      const rulePickerWrap = body.querySelector('#ruleCatPickerWrap');
+      const rulesListWrap = body.querySelector('#rulesListWrap');
+      wireCategoryPickerEvents(body, 'rule', 'expense');
+
+      ruleTypeSel.addEventListener('change', () => {
+        const t = ruleTypeSel.value;
+        rulePickerWrap.innerHTML = renderCategoryPickerHtml('rule', t, '');
+        wireCategoryPickerEvents(body, 'rule', t);
+      });
+
+      body.querySelector('#btnCopyShortcutUrl').addEventListener('click', async () => {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(ocrPrefixUrl);
+            showToast('已复制快捷指令网址前缀', 'success');
+            return;
+          }
+        } catch (e) {
+          // fallback
+        }
+        window.prompt('请复制下方快捷指令网址前缀：', ocrPrefixUrl);
+      });
+
+      body.querySelector('#btnTestOcrParse').addEventListener('click', () => {
+        const raw = (body.querySelector('#quickTestInput').value || '').trim();
+        if (!raw) {
+          showToast('请先输入或粘贴测试文字', 'info');
+          return;
+        }
+        const parsed = core.parseQuickOrOcrText(
+          raw,
+          state.data.categories,
+          state.data.settings && state.data.settings.categoryRules,
+          state.todayStr
+        );
+        closeModal();
+        openTransactionModal(null, null, { ...parsed, fromOcr: true });
+      });
+
+      body.querySelector('#btnAddCategoryRule').addEventListener('click', () => {
+        const kw = body.querySelector('#ruleKeywordInput').value;
+        const catId = readPickedCategoryId(body, 'rule');
+        const res = core.addCategoryRule(state.data, { keyword: kw, categoryId: catId });
+        if (!res.ok) {
+          showToast(res.error, 'error');
+          return;
+        }
+        body.querySelector('#ruleKeywordInput').value = '';
+        rulesListWrap.innerHTML = renderRulesListHtml();
+        showToast(res.updated ? '已更新分类规则' : '已添加分类规则', 'success');
+        persistAndRender();
+      });
+
+      rulesListWrap.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-del-rule]');
+        if (!btn) return;
+        core.deleteCategoryRule(state.data, btn.dataset.delRule);
+        rulesListWrap.innerHTML = renderRulesListHtml();
+        showToast('已删除规则', 'info');
+        persistAndRender();
+      });
+    });
+  }
+
   // ==================== Global Render & Event Delegation ====================
 
   function render() {
@@ -2087,7 +2338,19 @@
 
   // ==================== Bootstrap ====================
 
-  function init() {
+  async function init() {
+    const searchParams = new URLSearchParams(window.location.search || '');
+    const rawOcr = searchParams.get('ocr') || searchParams.get('quick') || '';
+    const paramAmount = searchParams.get('amount');
+    const paramNote = searchParams.get('note');
+    const paramType = searchParams.get('type');
+    const paramDate = searchParams.get('date');
+    const hasQuickEntry = Boolean(rawOcr.trim() || paramAmount || paramNote);
+
+    if (hasQuickEntry && window.history && window.history.replaceState) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+
     const loaded = store.loadData(state.todayStr);
     state.data = loaded.data;
     state.selectedMonth = core.findBudgetMonthForDate(state.data, state.todayStr);
@@ -2119,6 +2382,11 @@
     const btnQuickSync = document.getElementById('btnQuickSync');
     if (btnQuickSync) {
       btnQuickSync.addEventListener('click', () => runSmartSyncSilent('manual'));
+    }
+
+    const btnQuickGuide = document.getElementById('btnQuickGuide');
+    if (btnQuickGuide) {
+      btnQuickGuide.addEventListener('click', openQuickShortcutModal);
     }
 
     const btnInstallPwa = document.getElementById('btnInstallPwa');
@@ -2189,7 +2457,43 @@
 
     render();
     initPullToRefresh();
-    runSmartSyncSilent('init');
+
+    const buildQuickPrefill = () => {
+      const parsed = rawOcr.trim()
+        ? core.parseQuickOrOcrText(
+            rawOcr,
+            state.data.categories,
+            state.data.settings && state.data.settings.categoryRules,
+            state.todayStr
+          )
+        : {
+            type: 'expense',
+            amount: null,
+            date: state.todayStr,
+            categoryId: '',
+            note: '',
+            rawText: ''
+          };
+
+      if (paramType === 'expense' || paramType === 'income') parsed.type = paramType;
+      if (paramAmount && core.round2(paramAmount) > 0) parsed.amount = core.round2(paramAmount);
+      if (paramDate && core.parseDateParts(paramDate)) parsed.date = paramDate;
+      if (paramNote && paramNote.trim()) parsed.note = paramNote.trim();
+      parsed.fromOcr = true;
+      return parsed;
+    };
+
+    if (hasQuickEntry) {
+      if (sync && state.syncConfig && state.syncConfig.token && state.syncConfig.gistId) {
+        showToast('正在同步云端账本并解析截图...', 'info');
+        await runSmartSyncSilent('init');
+      } else {
+        runSmartSyncSilent('init');
+      }
+      openTransactionModal(null, null, buildQuickPrefill());
+    } else {
+      runSmartSyncSilent('init');
+    }
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {

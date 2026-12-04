@@ -382,7 +382,8 @@
       schemaVersion: SCHEMA_VERSION,
       updatedAt: '',
       settings: {
-        budgetStartDay: 1
+        budgetStartDay: 1,
+        categoryRules: []
       },
       categories,
       transactions,
@@ -568,10 +569,348 @@
       }
     }
 
+    if (data.settings && Array.isArray(data.settings.categoryRules)) {
+      data.settings.categoryRules = data.settings.categoryRules.filter((r) => !removedIds.has(r.categoryId));
+    }
+
     return {
       ok: true,
       removedIds: Array.from(removedIds),
       pausedTasksCount
+    };
+  }
+
+  function sanitizeCategoryRules(rawRules) {
+    if (!Array.isArray(rawRules)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const r of rawRules) {
+      if (!r || typeof r !== 'object') continue;
+      const keyword = String(r.keyword || '').trim();
+      const categoryId = String(r.categoryId || '').trim();
+      if (!keyword || !categoryId) continue;
+      const key = keyword.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        id: String(r.id || genId('rule')),
+        keyword,
+        categoryId
+      });
+    }
+    return out;
+  }
+
+  function addCategoryRule(data, input) {
+    const keyword = String((input && input.keyword) || '').trim();
+    const categoryId = String((input && input.categoryId) || '').trim();
+    if (!keyword) {
+      return { ok: false, error: '关键词不能为空' };
+    }
+    const cat = getCategoryById(data.categories, categoryId);
+    if (!cat) {
+      return { ok: false, error: '请选择有效的分类' };
+    }
+    if (!data.settings || typeof data.settings !== 'object') {
+      data.settings = { budgetStartDay: 1, categoryRules: [] };
+    }
+    if (!Array.isArray(data.settings.categoryRules)) {
+      data.settings.categoryRules = [];
+    }
+    const lower = keyword.toLowerCase();
+    const existing = data.settings.categoryRules.find((r) => String(r.keyword || '').toLowerCase() === lower);
+    if (existing) {
+      existing.keyword = keyword;
+      existing.categoryId = cat.id;
+      return { ok: true, rule: existing, updated: true };
+    }
+    const rule = {
+      id: genId('rule'),
+      keyword,
+      categoryId: cat.id
+    };
+    data.settings.categoryRules.push(rule);
+    return { ok: true, rule, updated: false };
+  }
+
+  function deleteCategoryRule(data, id) {
+    if (!data.settings || !Array.isArray(data.settings.categoryRules)) {
+      return { ok: false, error: '规则不存在' };
+    }
+    const idx = data.settings.categoryRules.findIndex((r) => r.id === id);
+    if (idx === -1) return { ok: false, error: '规则不存在' };
+    data.settings.categoryRules.splice(idx, 1);
+    return { ok: true };
+  }
+
+  function parseQuickOrOcrText(rawText, categories, categoryRules, todayStr) {
+    const today = parseDateParts(todayStr) ? todayStr : getTodayStr();
+    const text = String(rawText || '').trim();
+    const allCats = Array.isArray(categories) ? categories : [];
+    const rules = sanitizeCategoryRules(categoryRules);
+
+    const rawLines = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    const noiseLineRe = /^(?:\d{1,2}:\d{2}(?::\d{2})?|1?\d{1,2}%|5G|4G|3G|LTE|HD|Wi-?Fi|中国移动|中国联通|中国电信)$/i;
+    const lines = rawLines.filter((l) => !noiseLineRe.test(l));
+    const cleanedText = lines.join('\n');
+
+    // 1. Detect income vs expense
+    const incomeRe = /已收钱|收款成功|收到转账|收到红包|已存入零钱|退款成功|已退款|到账成功|报销到账|工资|薪资|奖金/;
+    const hasPlusCurrency = /(?:^|\n)\s*\+\s*[¥￥]?\s*\d[\d,]*(?:\.\d{1,2})?\s*元?\s*(?:\n|$)/.test(cleanedText);
+    const type = (incomeRe.test(cleanedText) || hasPlusCurrency) ? 'income' : 'expense';
+
+    // 2. Date extraction
+    let parsedDate = today;
+    const ymdMatch = cleanedText.match(/(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?/);
+    if (ymdMatch) {
+      const cand = formatDateParts(Number(ymdMatch[1]), Number(ymdMatch[2]), Number(ymdMatch[3]));
+      if (parseDateParts(cand)) parsedDate = cand;
+    } else {
+      const mdMatch = cleanedText.match(/(\d{1,2})月(\d{1,2})日/);
+      if (mdMatch) {
+        const y = Number(today.slice(0, 4));
+        const cand = formatDateParts(y, Number(mdMatch[1]), Number(mdMatch[2]));
+        if (parseDateParts(cand)) parsedDate = cand;
+      } else if (/前天/.test(cleanedText)) {
+        parsedDate = addDays(today, -2);
+      } else if (/昨天/.test(cleanedText)) {
+        parsedDate = addDays(today, -1);
+      }
+    }
+
+    // 3. Amount extraction with priority scoring
+    const discountClauseRe = /(?:已优惠|已减|立减|优惠|抵扣|满\d+减|省)\s*[¥￥]?\s*\d[\d,]*(?:\.\d{1,2})?\s*元?/g;
+    const skipBalanceLineRe = /^(?:优惠|立减|已减|抵扣|可用额度|当前余额|账户余额|剩余额度|订单编号|交易单号|商户单号|流水号)/;
+    const amountCueRe = /实付|应付|付款|支付|金额|收款|合计|总计|交易成功|支付成功|付款成功|已收钱/;
+
+    let bestAmount = null;
+    let bestScore = -1;
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (skipBalanceLineRe.test(line)) continue;
+
+      let s = line
+        .replace(discountClauseRe, ' ')
+        .replace(/\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?/g, ' ')
+        .replace(/\d{1,2}月\d{1,2}日/g, ' ')
+        .replace(/\b\d{1,2}\/\d{1,2}\b/g, ' ')
+        .replace(/\d{1,2}:\d{2}(?::\d{2})?/g, ' ')
+        .replace(/\d+(?:\.\d+)?%/g, ' ')
+        .replace(/(?:\(|（|尾号)\s*\d{4}\s*(?:\)|）)?/g, ' ');
+
+      const standaloneMatch = s.match(/^[+-]?\s*([¥￥])?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(元)?$/);
+      if (standaloneMatch) {
+        const num = round2(standaloneMatch[2].replace(/,/g, ''));
+        const intDigits = standaloneMatch[2].replace(/,/g, '').split('.')[0].length;
+        if (num > 0 && num <= 1000000 && intDigits <= 6) {
+          let score = 100;
+          if (standaloneMatch[1] || standaloneMatch[3]) score += 20;
+          if (/\.\d{1,2}$/.test(standaloneMatch[2])) score += 10;
+          if (i > 0 && amountCueRe.test(lines[i - 1])) score += 30;
+          if (score > bestScore) {
+            bestScore = score;
+            bestAmount = num;
+          }
+          continue;
+        }
+      }
+
+      const tokenRe = /([¥￥])?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(元)?/g;
+      let m;
+      while ((m = tokenRe.exec(s)) !== null) {
+        const rawNumStr = m[2].replace(/,/g, '');
+        const intPart = rawNumStr.split('.')[0];
+        if (intPart.length >= 7) continue;
+        const num = round2(rawNumStr);
+        if (!(num > 0 && num <= 1000000)) continue;
+
+        const hasCurrency = Boolean(m[1] || m[3]);
+        const hasDecimals = /\.\d{1,2}$/.test(rawNumStr);
+        let score = hasCurrency ? 60 : (hasDecimals ? 35 : 15);
+        if (amountCueRe.test(line) || (i > 0 && amountCueRe.test(lines[i - 1]))) {
+          score += 30;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestAmount = num;
+        }
+      }
+    }
+
+    // 4. Merchant / Note extraction
+    let note = '';
+    const boilerplateLineRe = /^(?:支付成功|付款成功|交易成功|转账成功|收款成功|完成|关闭|返回|微信支付|支付宝|云闪付|付款方式|支付方式|支付时间|创建时间|交易时间|当前状态|账单详情|查看账单|商家详情|零钱|零钱通|花呗|借呗|余额宝|亲情卡|微信零钱|实付金额|付款金额|优惠信息|订单编号|交易单号|商户单号|当前时间)$/i;
+    const skipNoteLineRe = /(?:信用卡|储蓄卡|尾号|已减|立减|优惠|可用额度|订单编号|交易单号|商户单号|\d{4}[-/年]\d{1,2}[-/月]\d{1,2})/;
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const labelMatch = line.match(/^(?:付款给|收款方|商户名称|商户全称|商户|商家|商品|对方账户|来自)[：:\s]*(.*)$/);
+      if (labelMatch) {
+        const val = labelMatch[1].trim();
+        if (val && !boilerplateLineRe.test(val)) {
+          note = val;
+          break;
+        }
+        if (!val && i + 1 < lines.length && !boilerplateLineRe.test(lines[i + 1])) {
+          note = lines[i + 1].trim();
+          break;
+        }
+      }
+      const inlineToMatch = line.match(/^向\s*(.+?)\s*付款$/);
+      if (inlineToMatch && inlineToMatch[1].trim()) {
+        note = inlineToMatch[1].trim();
+        break;
+      }
+    }
+
+    if (!note && lines.length === 1) {
+      const stripped = lines[0]
+        .replace(/昨天|前天|今天/g, ' ')
+        .replace(/\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?/g, ' ')
+        .replace(/\d{1,2}月\d{1,2}日/g, ' ')
+        .replace(/[+-]?\s*[¥￥]?\s*\d[\d,]*(?:\.\d{1,2})?\s*元?/g, ' ')
+        .replace(/[，,。.！!]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (stripped && !boilerplateLineRe.test(stripped)) {
+        note = stripped;
+      }
+    }
+
+    if (!note) {
+      for (const line of lines) {
+        if (boilerplateLineRe.test(line)) continue;
+        if (skipNoteLineRe.test(line)) continue;
+        if (/^[+-]?\s*[¥￥]?\s*\d[\d,]*(?:\.\d{1,2})?\s*元?$/.test(line)) continue;
+        if (/^\d{4}[-/年]\d{1,2}/.test(line)) continue;
+        note = line;
+        break;
+      }
+    }
+
+    if (note.length > 40) {
+      note = note.slice(0, 40).trim();
+    }
+
+    // 5. Category matching (rule -> user category names -> built-in dictionary -> fallback)
+    const catsOfType = allCats.filter((c) => c.type === type);
+    const noteLower = note.toLowerCase();
+    const textLower = cleanedText.toLowerCase();
+    let matchedCategoryId = '';
+    let matchedBy = 'fallback';
+
+    // Priority 1: custom rules
+    for (const r of rules) {
+      const cat = getCategoryById(catsOfType, r.categoryId);
+      if (!cat) continue;
+      const kw = r.keyword.toLowerCase();
+      if (noteLower.includes(kw)) {
+        matchedCategoryId = cat.id;
+        matchedBy = 'rule';
+        break;
+      }
+    }
+    if (!matchedCategoryId) {
+      for (const r of rules) {
+        const cat = getCategoryById(catsOfType, r.categoryId);
+        if (!cat) continue;
+        const kw = r.keyword.toLowerCase();
+        if (textLower.includes(kw)) {
+          matchedCategoryId = cat.id;
+          matchedBy = 'rule';
+          break;
+        }
+      }
+    }
+
+    // Priority 2: user category names (2nd level first, then 1st level)
+    if (!matchedCategoryId) {
+      const children = catsOfType.filter((c) => c.parentId);
+      const parents = catsOfType.filter((c) => !c.parentId);
+      const orderedCats = [...children, ...parents];
+      for (const c of orderedCats) {
+        if (noteLower.includes(c.name.toLowerCase())) {
+          matchedCategoryId = c.id;
+          matchedBy = 'category';
+          break;
+        }
+      }
+      if (!matchedCategoryId) {
+        for (const c of orderedCats) {
+          if (textLower.includes(c.name.toLowerCase())) {
+            matchedCategoryId = c.id;
+            matchedBy = 'category';
+            break;
+          }
+        }
+      }
+    }
+
+    // Priority 3: built-in merchant dictionary
+    if (!matchedCategoryId) {
+      const findCatByNames = (names) => {
+        for (const n of names) {
+          const hit = catsOfType.find((c) => c.name === n) || catsOfType.find((c) => c.name.includes(n));
+          if (hit) return hit.id;
+        }
+        return '';
+      };
+
+      const dict = type === 'expense'
+        ? [
+            { kws: ['瑞幸', '星巴克', '喜茶', '奈雪', '蜜雪', '霸王茶姬', '沪上阿姨', '库迪', '茶百道', '古茗', '一点点', '咖啡', '奶茶', '饮品'], targets: ['饮品', '餐饮'] },
+            { kws: ['早饭', '早餐', '包子', '豆浆', '油条', '煎饼'], targets: ['早餐', '餐饮'] },
+            { kws: ['午饭', '午餐', '中餐', '工作餐'], targets: ['午餐', '餐饮'] },
+            { kws: ['晚饭', '晚餐', '夜宵'], targets: ['晚餐', '餐饮'] },
+            { kws: ['美团', '饿了么', '麦当劳', '肯德基', 'kfc', '汉堡', '必胜客', '海底捞', '火锅', '烧烤', '麻辣烫', '拉面', '米线', '沙县', '餐厅', '餐饮', '食堂', '盒马', '山姆', '叮咚', '买菜', '水果'], targets: ['午餐', '晚餐', '餐饮'] },
+            { kws: ['滴滴', '高德', '花小猪', '曹操', 't3', '打车', '网约车', '出租车', '快车', '顺风车'], targets: ['打车', '交通'] },
+            { kws: ['地铁', '公交', '高铁', '铁路', '12306', '单车', '哈啰', '青桔', '交通', '加油', '停车', 'etc'], targets: ['地铁公交', '交通'] },
+            { kws: ['房租', '自如', '链家', '贝壳', '蛋壳', '公寓'], targets: ['房租', '居住'] },
+            { kws: ['水电', '电费', '水费', '燃气', '物业', '宽带', '暖气'], targets: ['水电燃气', '居住'] },
+            { kws: ['服饰', '优衣库', 'zara', '耐克', '阿迪', '鞋子', '衣服'], targets: ['服饰', '购物'] },
+            { kws: ['淘宝', '天猫', '京东', '拼多多', '唯品会', '得物', '超市', '便利店', '711', '罗森', '全家', '屈臣氏', '名创优品', '日用', '百货', '纸巾'], targets: ['日用百货', '购物'] },
+            { kws: ['爱奇艺', '腾讯视频', '优酷', 'b站', '哔哩哔哩', '网易云', 'qq音乐', '百度网盘', '会员', 'vip', 'icloud'], targets: ['会员订阅', '娱乐'] },
+            { kws: ['猫眼', '淘票票', '电影', '演出', '演唱会', 'steam', '游戏'], targets: ['影音演出', '娱乐'] }
+          ]
+        : [
+            { kws: ['基本工资', '工资', '薪资', '发薪'], targets: ['基本工资', '工资薪金'] },
+            { kws: ['奖金', '年终奖', '绩效', '分红'], targets: ['奖金', '工资薪金'] },
+            { kws: ['理财', '利息', '基金', '余额宝', '收益'], targets: ['理财收益', '副业理财'] },
+            { kws: ['兼职', '外快', '稿费', '副业'], targets: ['兼职', '副业理财'] }
+          ];
+
+      for (const entry of dict) {
+        if (entry.kws.some((k) => noteLower.includes(k) || textLower.includes(k))) {
+          const cid = findCatByNames(entry.targets);
+          if (cid) {
+            matchedCategoryId = cid;
+            matchedBy = 'builtin';
+            break;
+          }
+        }
+      }
+    }
+
+    // Priority 4: fallback
+    if (!matchedCategoryId && catsOfType.length > 0) {
+      const otherCat = catsOfType.find((c) => c.name.includes('其他'));
+      matchedCategoryId = otherCat ? otherCat.id : catsOfType[0].id;
+      matchedBy = 'fallback';
+    }
+
+    return {
+      type,
+      amount: bestAmount,
+      date: parsedDate,
+      categoryId: matchedCategoryId,
+      note,
+      rawText: text,
+      matchedBy
     };
   }
 
@@ -1548,11 +1887,12 @@
   function exportDataJson(data) {
     const rawStartDay = data.settings && data.settings.budgetStartDay;
     const budgetStartDay = Math.min(28, Math.max(1, parseInt(rawStartDay, 10) || 1));
+    const categoryRules = sanitizeCategoryRules(data.settings && data.settings.categoryRules);
     const payload = {
       schemaVersion: SCHEMA_VERSION,
       updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
       exportedAt: new Date().toISOString(),
-      settings: { budgetStartDay },
+      settings: { budgetStartDay, categoryRules },
       categories: data.categories || [],
       transactions: data.transactions || [],
       budgets: data.budgets || {},
@@ -1579,10 +1919,11 @@
     }
     const rawStartDay = parsed.settings && parsed.settings.budgetStartDay;
     const budgetStartDay = Math.min(28, Math.max(1, parseInt(rawStartDay, 10) || 1));
+    const categoryRules = sanitizeCategoryRules(parsed.settings && parsed.settings.categoryRules);
     const normalized = {
       schemaVersion: parsed.schemaVersion || SCHEMA_VERSION,
       updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
-      settings: { budgetStartDay },
+      settings: { budgetStartDay, categoryRules },
       categories: parsed.categories,
       transactions: parsed.transactions,
       budgets: parsed.budgets,
@@ -1616,6 +1957,9 @@
     addCategory,
     updateCategory,
     deleteCategory,
+    addCategoryRule,
+    deleteCategoryRule,
+    parseQuickOrOcrText,
     addTransaction,
     updateTransaction,
     deleteTransaction,

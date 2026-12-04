@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'ledger-web-v10';
+const CACHE_NAME = 'ledger-web-v11';
 const APP_SHELL_ASSETS = [
   './',
   './index.html',
@@ -63,6 +63,6 @@ self.addEventListener('fetch', (event) => {
         }
         return res;
       })
-      .catch(() => caches.match(req).then((cached) => cached || caches.match('./index.html')))
+      .catch(() => caches.match(req, { ignoreSearch: true }).then((cached) => cached || caches.match('./index.html')))
   );
 });
