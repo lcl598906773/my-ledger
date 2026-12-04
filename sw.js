@@ -1,15 +1,15 @@
 'use strict';
 
-const CACHE_NAME = 'ledger-web-v11';
+const CACHE_NAME = 'ledger-web-v12';
 const APP_SHELL_ASSETS = [
   './',
   './index.html',
-  './styles.css',
+  './styles.css?v=12',
   './manifest.webmanifest',
-  './js/core.js',
-  './js/store.js',
-  './js/sync.js',
-  './js/app.js',
+  './js/core.js?v=12',
+  './js/store.js?v=12',
+  './js/sync.js?v=12',
+  './js/app.js?v=12',
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png'
@@ -17,7 +17,21 @@ const APP_SHELL_ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL_ASSETS)).then(() => self.skipWaiting())
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        Promise.all(
+          APP_SHELL_ASSETS.map((assetUrl) =>
+            fetch(new Request(assetUrl, { cache: 'reload' })).then((res) => {
+              if (!res || !res.ok) {
+                throw new Error(`Failed to precache ${assetUrl}`);
+              }
+              return cache.put(assetUrl, res);
+            })
+          )
+        )
+      )
+      .then(() => self.skipWaiting())
   );
 });
 
@@ -53,13 +67,19 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  const isNavigate = req.mode === 'navigate';
+  const fetchReq = isNavigate
+    ? new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' })
+    : req;
+
   // Network-first with cache fallback so updates apply promptly while still working offline
   event.respondWith(
-    fetch(req)
+    fetch(fetchReq)
       .then((res) => {
         if (res && res.status === 200 && res.type === 'basic') {
           const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+          const cacheKey = isNavigate ? './index.html' : req;
+          caches.open(CACHE_NAME).then((cache) => cache.put(cacheKey, copy));
         }
         return res;
       })

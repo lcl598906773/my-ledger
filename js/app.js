@@ -20,6 +20,7 @@
     syncState: 'idle',
     syncTimer: null,
     lastAutoCheckAt: 0,
+    localMutationSeq: 0,
     deferredInstallPrompt: null,
     activeTab: 'budgets',
     selectedYear: Number(core.getTodayStr().slice(0, 4)),
@@ -129,6 +130,7 @@
 
     state.lastAutoCheckAt = Date.now();
     state.syncState = 'syncing';
+    const seqBefore = state.localMutationSeq;
     updateSyncStatusUi();
 
     try {
@@ -155,8 +157,15 @@
       state.syncState = 'idle';
 
       if (res.action === 'pulled') {
+        if (state.localMutationSeq !== seqBefore) {
+          updateSyncStatusUi();
+          return;
+        }
         state.data = res.data;
         const runRes = core.runDueRecurringTasks(state.data, state.todayStr);
+        if (runRes.count > 0) {
+          state.localMutationSeq += 1;
+        }
         store.saveData(state.data, { preserveUpdatedAt: runRes.count === 0 });
         state.selectedMonth = core.findBudgetMonthForDate(state.data, state.todayStr);
         state.selectedYear = Number(state.selectedMonth.slice(0, 4));
@@ -218,6 +227,7 @@
   }
 
   function persistAndRender() {
+    state.localMutationSeq += 1;
     store.saveData(state.data);
     render();
     scheduleAutoSync();
@@ -1170,6 +1180,7 @@
             clearTimeout(state.syncTimer);
             state.syncTimer = null;
           }
+          state.localMutationSeq += 1;
           store.saveData(state.data);
           render();
           state.syncState = 'syncing';
@@ -2311,6 +2322,7 @@
         state.todayStr = core.getTodayStr();
         const runRes = core.runDueRecurringTasks(state.data, state.todayStr);
         if (runRes.count > 0) {
+          state.localMutationSeq += 1;
           store.saveData(state.data);
         }
 
@@ -2340,12 +2352,22 @@
 
   async function init() {
     const searchParams = new URLSearchParams(window.location.search || '');
-    const rawOcr = searchParams.get('ocr') || searchParams.get('quick') || '';
+    const hasOcrParam = searchParams.has('ocr') || searchParams.has('quick');
+    let rawOcr = searchParams.get('ocr') || searchParams.get('quick') || '';
+    if (hasOcrParam && window.location.hash) {
+      let decodedHash = window.location.hash;
+      try {
+        decodedHash = decodeURIComponent(window.location.hash);
+      } catch (e) {
+        decodedHash = window.location.hash;
+      }
+      rawOcr += decodedHash;
+    }
     const paramAmount = searchParams.get('amount');
     const paramNote = searchParams.get('note');
     const paramType = searchParams.get('type');
     const paramDate = searchParams.get('date');
-    const hasQuickEntry = Boolean(rawOcr.trim() || paramAmount || paramNote);
+    const hasQuickEntry = Boolean(hasOcrParam || paramAmount || paramNote);
 
     if (hasQuickEntry && window.history && window.history.replaceState) {
       window.history.replaceState({}, '', window.location.pathname);
@@ -2411,6 +2433,16 @@
         window.location.hostname === 'localhost' ||
         window.location.hostname === '127.0.0.1')
     ) {
+      const hadSwController = Boolean(navigator.serviceWorker.controller);
+      let swReloading = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        const backdrop = document.getElementById('modalBackdrop');
+        const modalClosed = !backdrop || backdrop.classList.contains('hidden');
+        if (hadSwController && !swReloading && !hasQuickEntry && modalClosed) {
+          swReloading = true;
+          window.location.reload();
+        }
+      });
       navigator.serviceWorker.register('./sw.js').catch((err) => {
         console.warn('ServiceWorker registration failed:', err);
       });
@@ -2459,21 +2491,27 @@
     initPullToRefresh();
 
     const buildQuickPrefill = () => {
-      const parsed = rawOcr.trim()
-        ? core.parseQuickOrOcrText(
+      let parsed = {
+        type: 'expense',
+        amount: null,
+        date: state.todayStr,
+        categoryId: '',
+        note: '',
+        rawText: rawOcr
+      };
+
+      if (rawOcr.trim() && typeof core.parseQuickOrOcrText === 'function') {
+        try {
+          parsed = core.parseQuickOrOcrText(
             rawOcr,
             state.data.categories,
             state.data.settings && state.data.settings.categoryRules,
             state.todayStr
-          )
-        : {
-            type: 'expense',
-            amount: null,
-            date: state.todayStr,
-            categoryId: '',
-            note: '',
-            rawText: ''
-          };
+          );
+        } catch (err) {
+          console.warn('parseQuickOrOcrText failed:', err);
+        }
+      }
 
       if (paramType === 'expense' || paramType === 'income') parsed.type = paramType;
       if (paramAmount && core.round2(paramAmount) > 0) parsed.amount = core.round2(paramAmount);
@@ -2484,13 +2522,11 @@
     };
 
     if (hasQuickEntry) {
-      if (sync && state.syncConfig && state.syncConfig.token && state.syncConfig.gistId) {
-        showToast('正在同步云端账本并解析截图...', 'info');
-        await runSmartSyncSilent('init');
-      } else {
-        runSmartSyncSilent('init');
-      }
       openTransactionModal(null, null, buildQuickPrefill());
+      if (hasOcrParam && !rawOcr.trim() && !paramAmount && !paramNote) {
+        showToast('未从截图提取到文字，可直接填写金额或粘贴文字识别', 'info');
+      }
+      runSmartSyncSilent('init');
     } else {
       runSmartSyncSilent('init');
     }
